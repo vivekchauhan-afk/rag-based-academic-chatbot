@@ -15,9 +15,10 @@ import argparse
 import json
 import statistics
 import time
+from pathlib import Path
 from typing import Any, Dict, List
 
-from evaluation.common import EVAL_DIR, answer_key_terms, evidence_coverage, load_gold
+from evaluation.common import CURATED_GOLD, EVAL_DIR, answer_key_terms, evidence_coverage, load_gold
 
 
 class _NoLLM:
@@ -39,6 +40,8 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None, help="Evaluate only the first N questions.")
     parser.add_argument("--top-k", type=int, default=6)
     parser.add_argument("--threshold", type=float, default=0.6, help="Key-term coverage needed for a hit.")
+    parser.add_argument("--gold", type=Path, action="append", default=None,
+                        help=f"Gold QA file (repeatable). Default: the auto-generated sets. Curated: {CURATED_GOLD}")
     args = parser.parse_args()
 
     from pipeline.rag_pipeline import RAGPipeline
@@ -47,7 +50,7 @@ def main() -> None:
     if not pipeline.knowledge_base_ready:
         raise SystemExit("Knowledge base is not built; run the ingestion + index build first.")
 
-    gold = load_gold(args.limit)
+    gold = load_gold(args.limit, paths=args.gold)
     print(f"Evaluating {len(gold)} answerable gold questions (top_k={args.top_k}, threshold={args.threshold})")
 
     rows: List[Dict[str, Any]] = []
@@ -65,6 +68,7 @@ def main() -> None:
                 "question": item["question"],
                 "gold": item["gold"],
                 "set": item["set"],
+                "topic": item.get("topic", ""),
                 "first_hit_rank": first_hit,
                 "best_coverage": max(coverages) if coverages else 0.0,
                 "n_passages": len(passages),
@@ -90,6 +94,11 @@ def main() -> None:
         "latency_ms_p50": round(statistics.median(latencies), 1) if latencies else 0.0,
         "latency_ms_p95": round(sorted(latencies)[int(0.95 * (len(latencies) - 1))], 1) if latencies else 0.0,
         "threshold": args.threshold,
+        "hit@k_by_topic": {
+            topic: round(sum(1 for r in group if r["first_hit_rank"]) / len(group), 3)
+            for topic in sorted({r["topic"] for r in rows if r["topic"]})
+            for group in [[r for r in rows if r["topic"] == topic]]
+        },
     }
 
     EVAL_DIR.mkdir(parents=True, exist_ok=True)

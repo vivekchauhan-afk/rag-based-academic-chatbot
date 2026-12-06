@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend import metrics
 from backend.deps import current_owner, ip_rate_limit, owner_rate_limited, require_admin
 from backend.identity import sign_owner
 from backend.index_watcher import IndexWatcher
@@ -62,10 +63,18 @@ async def lifespan(app: FastAPI):
     settings.validate_production()
     container.store = get_store()
     container.pipeline = get_pipeline()
+    metrics.set_knowledge_base(container.pipeline.knowledge_base_ready, len(container.pipeline.metadata))
     if settings.retention_days > 0:
         removed = container.store.purge_older_than(settings.retention_days)
         logger.info("Retention purge (%d days): %s", settings.retention_days, removed)
-    watcher = IndexWatcher(lambda: container.pipeline.reload_knowledge_base(), settings.index_reload_interval_seconds)
+
+    def _reload_and_refresh_metrics() -> bool:
+        swapped = container.pipeline.reload_knowledge_base()
+        if swapped:
+            metrics.set_knowledge_base(container.pipeline.knowledge_base_ready, len(container.pipeline.metadata))
+        return swapped
+
+    watcher = IndexWatcher(_reload_and_refresh_metrics, settings.index_reload_interval_seconds)
     watcher.start()
     logger.info("Backend ready (env=%s, auth=%s, kb=%s)", settings.app_env, settings.auth_mode,
                 "ready" if container.pipeline.knowledge_base_ready else "degraded")
@@ -127,6 +136,15 @@ def health_ready() -> Response:
         ready = False
     status = 200 if ready else 503
     return JSONResponse(status_code=status, content={"status": "ready" if ready else "not_ready"})
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics() -> Response:
+    """Prometheus-format metrics. Point Grafana Cloud (free tier) or Prometheus at this endpoint."""
+    if not settings.metrics_enabled:
+        raise HTTPException(status_code=404, detail="Not found.")
+    body, content_type = metrics.render_metrics()
+    return Response(content=body, media_type=content_type)
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -223,6 +241,12 @@ def _persist(owner: str, request: ChatRequest, response: ChatResponse) -> ChatRe
         logger.exception("Could not persist chat exchange")
     if response.tools_used:
         logger.info("tools=%s", ",".join(f"{t.tool_name}:{t.status}:{t.result_count}" for t in response.tools_used))
+    metrics.observe_pipeline(
+        intent=response.intent or "unknown",
+        confidence=response.confidence or 0.0,
+        duration_seconds=(response.latency_ms or 0.0) / 1000.0,
+        blocked_category=response.guardrail_status if response.blocked else None,
+    )
     return response.model_copy(update=update)
 
 

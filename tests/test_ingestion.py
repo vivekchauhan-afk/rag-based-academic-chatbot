@@ -116,3 +116,50 @@ def test_chunks_carry_provenance_header_and_metadata():
     assert chunks and chunks[0].header.startswith("49th BoG Minutes | 2019-03-01 | page 4")
     assert chunks[0].year == 2019 and chunks[0].category == "bog_minutes"
     assert chunks[0].indexed_text.startswith(chunks[0].header)
+
+
+def test_crawler_visits_priority_pages_first_and_outside_the_page_budget(monkeypatch):
+    from ingestion.website_crawler import CrawlerConfig, WebCrawler
+
+    monkeypatch.setattr(WebCrawler, "_load_robots", lambda self: None)
+    visited = []
+    monkeypatch.setattr(WebCrawler, "crawl_page", lambda self, url: visited.append(url))
+    config = CrawlerConfig(max_pages=1)
+    crawler = WebCrawler(config)
+    crawler.crawl()
+
+    base = config.BASE_URL.rstrip("/")
+    assert visited[: len(config.PRIORITY_PATHS)] == [base + p.rstrip("/") for p in config.PRIORITY_PATHS]
+    assert base + "/program-b-tech-m-tech-regulations" in visited
+    assert visited[-1] == config.BASE_URL  # the breadth-first budget (1 page) is still spent on the home page
+
+
+def test_crawler_outage_keeps_previous_navigation_and_pages(tmp_path, monkeypatch):
+    import json
+
+    import ingestion.website_crawler as wc
+    from ingestion.website_crawler import CrawlerConfig, WebCrawler
+
+    old_nav = [
+        {"parent_title": "Home", "parent_url": "https://nitkkr.ac.in", "title": "Fee Structure",
+         "url": "https://nitkkr.ac.in/fee-structure", "type": "page"},
+        {"parent_title": "Academics", "parent_url": "https://nitkkr.ac.in/academics", "title": "Calendar",
+         "url": "https://nitkkr.ac.in/academic-calender", "type": "page"},
+    ]
+    old_pages = [{"url": "https://nitkkr.ac.in/academics", "title": "Academics", "file": "academics.txt"}]
+    (tmp_path / "navigation.json").write_text(json.dumps(old_nav), encoding="utf-8")
+    (tmp_path / "html_pages.json").write_text(json.dumps(old_pages), encoding="utf-8")
+    monkeypatch.setattr(wc, "CRAWL_CHANGES_PATH", tmp_path / "crawl_changes.json")
+    monkeypatch.setattr(WebCrawler, "_load_robots", lambda self: None)
+    monkeypatch.setattr(WebCrawler, "crawl_page", lambda self, url: None)  # every request fails
+
+    config = CrawlerConfig(max_pages=5)
+    config.PROCESSED_DIR = tmp_path
+    crawler = WebCrawler(config)
+    crawler.crawl()
+    crawler.save_metadata()
+
+    nav = json.loads((tmp_path / "navigation.json").read_text(encoding="utf-8"))
+    pages = json.loads((tmp_path / "html_pages.json").read_text(encoding="utf-8"))
+    assert {n["title"] for n in nav} == {"Fee Structure", "Calendar"}
+    assert [p["url"] for p in pages] == ["https://nitkkr.ac.in/academics"]

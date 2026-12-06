@@ -128,6 +128,12 @@ class AppSettings(BaseSettings):
     index_reload_interval_seconds: int = Field(default=60, ge=0, le=86400)
     # Embeddable website widget: the backend issues anonymous signed sessions to browsers.
     public_widget_enabled: bool = Field(default=True)
+    # Optional Sentry error reporting. Leave empty to disable. Free Developer plan is enough for
+    # an academic deployment: ~5 000 errors + 10 000 performance events per month.
+    sentry_dsn: SecretStr = Field(default=SecretStr(""))
+    sentry_traces_sample_rate: float = Field(default=0.1, ge=0.0, le=1.0)
+    # Enable the Prometheus /metrics endpoint. Disable if you prefer not to expose it.
+    metrics_enabled: bool = Field(default=True)
     # Per-IP ceilings. Generous because a whole campus can share one NAT address.
     session_rate_limit_per_minute: int = Field(default=20, ge=1, le=6000)
     chat_ip_rate_limit_per_minute: int = Field(default=180, ge=1, le=100000)
