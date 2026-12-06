@@ -75,6 +75,8 @@ finetuning/folds/
 # ==============================
 .env
 .env.*
+# The template has no secrets and must be committed so new setups can copy it.
+!.env.example
 
 # ==============================
 # Jupyter
@@ -88,3 +90,11 @@ finetuning/folds/
 Thumbs.db
 # Local data - not included in repository
 data/
+# Local backup of the pre-upgrade index (safe to delete once the new index is accepted)
+backup_legacy_index/
+
+# Conversations, feedback and reports database (runtime data)
+storage/
+
+# Identity provider secrets for Streamlit login
+.streamlit/secrets.toml

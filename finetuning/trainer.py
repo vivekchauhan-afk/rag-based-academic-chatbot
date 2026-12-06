@@ -527,8 +527,7 @@ def train_all_folds():
     print(f"Training Model : {MODEL_NAME}")
     print("=" * 70)
 
-    # Resume from Fold 4
-    for fold in range(4, NUM_FOLDS + 1):
+    for fold in range(1, NUM_FOLDS + 1):
 
         result = train_fold(fold)
 

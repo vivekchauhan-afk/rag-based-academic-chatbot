@@ -32,7 +32,7 @@ def load_model(fold):
 
     print(f"\nLoading model from {model_path}")
 
-    BASE_MODEL = "google/gemma-2-2b-it"
+    BASE_MODEL = MODEL_NAME
 
     tokenizer = AutoTokenizer.from_pretrained(model_path)
 
