@@ -1,0 +1,3 @@
+# OCR for scanned PDFs (refresh job only). Uses CUDA automatically when available.
+easyocr>=1.7.1
+pypdfium2>=4.30.0

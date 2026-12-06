@@ -1,0 +1,56 @@
+# Production stack: API + Streamlit UI + scheduled knowledge-base refresh.
+#   docker compose up -d --build
+# Put a TLS reverse proxy (nginx, Caddy, IIS/ARR) in front; see docs/DEPLOYMENT.md.
+
+x-app: &app
+  build: .
+  image: nitkkr-assistant:latest
+  env_file: .env
+  restart: unless-stopped
+
+services:
+  backend:
+    <<: *app
+    environment:
+      APP_ENV: production
+    volumes:
+      - ./processed:/app/processed
+      - ./vector_db:/app/vector_db
+      - ./storage:/app/storage
+      - model-cache:/app/.cache
+    ports:
+      - "127.0.0.1:8000:8000"   # only the reverse proxy on this host should reach it
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5).status == 200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 240s      # first start downloads and loads the embedding and reranker models
+
+  frontend:
+    <<: *app
+    command: ["streamlit", "run", "app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
+    environment:
+      APP_ENV: production
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  refresher:
+    <<: *app
+    # Crawls the official website, and when documents were added or changed: extract -> OCR -> chunk ->
+    # incremental re-index -> "What's new" feed. The backend hot-reloads the new index automatically.
+    command: ["python", "-m", "ingestion.refresh", "--loop", "--interval-hours", "12"]
+    environment:
+      APP_ENV: production
+    volumes:
+      - ./data:/app/data
+      - ./processed:/app/processed
+      - ./vector_db:/app/vector_db
+      - model-cache:/app/.cache
+
+volumes:
+  model-cache:

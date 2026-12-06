@@ -8,13 +8,15 @@ Gemma | Mistral | Qwen
 
 
 import json
+import os
 
-
+import torch
 from tqdm import tqdm
 
 from transformers import (
     AutoTokenizer,
-    AutoModelForCausalLM
+    AutoModelForCausalLM,
+    BitsAndBytesConfig,
 )
 
 from peft import PeftModel
@@ -58,17 +60,25 @@ def load_tokenizer():
 
 def load_base_model():
 
-    base_model = AutoModelForCausalLM.from_pretrained(
+    if LOAD_IN_4BIT and torch.cuda.is_available():
+        bnb_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type=BNB_4BIT_QUANT_TYPE,
+            bnb_4bit_compute_dtype=BNB_4BIT_COMPUTE_DTYPE,
+            bnb_4bit_use_double_quant=BNB_4BIT_USE_DOUBLE_QUANT,
+        )
+        return AutoModelForCausalLM.from_pretrained(
+            MODEL_NAME,
+            quantization_config=bnb_config,
+            device_map="auto",
+            torch_dtype=torch.float16,
+        )
 
+    return AutoModelForCausalLM.from_pretrained(
         MODEL_NAME,
-
-        device_map={"": 0},
-
-        torch_dtype=torch.bfloat16
-
+        device_map="auto" if torch.cuda.is_available() else None,
+        torch_dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
     )
-
-    return base_model
 
 # =====================================================
 # LOAD FINE-TUNED MODEL

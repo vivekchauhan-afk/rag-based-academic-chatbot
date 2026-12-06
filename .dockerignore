@@ -1,0 +1,29 @@
+# Secrets never go into an image: they are passed at runtime (env_file / secrets).
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Data is mounted as volumes at runtime.
+data/
+processed/
+vector_db/
+storage/
+backup_legacy_index/
+finetuning/output*/
+finetuning/checkpoints/
+
+# Development clutter
+.git/
+.github/
+.claude/
+.vscode/
+.idea/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
+tests/
+docs/
