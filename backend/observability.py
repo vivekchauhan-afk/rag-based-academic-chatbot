@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from config import settings
+from backend import metrics
 
 request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
@@ -36,7 +37,32 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False)
 
 
+def _init_sentry() -> None:
+    """Initialise Sentry if SENTRY_DSN is set. Free Developer plan handles small production traffic.
+
+    Imports are lazy so the backend starts without the optional dependency installed.
+    """
+    dsn = settings.sentry_dsn.get_secret_value().strip() if settings.sentry_dsn else ""
+    if not dsn:
+        return
+    try:
+        import sentry_sdk  # type: ignore
+        from sentry_sdk.integrations.fastapi import FastApiIntegration  # type: ignore
+        from sentry_sdk.integrations.starlette import StarletteIntegration  # type: ignore
+    except Exception:
+        logging.getLogger(__name__).warning("SENTRY_DSN is set but sentry-sdk is not installed; skipping error reporting.")
+        return
+    sentry_sdk.init(
+        dsn=dsn,
+        environment=settings.app_env,
+        traces_sample_rate=settings.sentry_traces_sample_rate,
+        send_default_pii=False,  # questions can contain PII; never attach request bodies
+        integrations=[StarletteIntegration(), FastApiIntegration()],
+    )
+
+
 def configure_logging() -> None:
+    _init_sentry()
     handler = logging.StreamHandler()
     if settings.log_json:
         handler.setFormatter(JsonFormatter())
@@ -92,12 +118,18 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                 response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
             if request.url.path.startswith("/api/"):
                 response.headers["Cache-Control"] = "no-store"
+            duration = time.perf_counter() - start
+            # Use the route template (/api/conversations/{conversation_id}) so metrics are not
+            # unbounded on dynamic ids. Falls back to the raw path on 404 / middleware errors.
+            route = request.scope.get("route")
+            path_template = getattr(route, "path", request.url.path)
+            metrics.observe_http(request.method, path_template, response.status_code, duration)
             self.log.info(
                 "%s %s %s %.1fms",
                 request.method,
                 request.url.path,
                 response.status_code,
-                (time.perf_counter() - start) * 1000,
+                duration * 1000,
             )
             return response
         finally:

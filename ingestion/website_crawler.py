@@ -29,7 +29,16 @@ import requests
 import urllib3
 from bs4 import BeautifulSoup
 
-from config import DATA_DIR, EXCEL_DIR, FILE_URLS_PATH, HTML_DIR, HTML_PAGES_PATH, PDF_DIR, PROCESSED_DIR, settings
+from config import (
+    DATA_DIR,
+    EXCEL_DIR,
+    FILE_URLS_PATH,
+    HTML_DIR,
+    HTML_PAGES_PATH,
+    PDF_DIR,
+    PROCESSED_DIR,
+    settings,
+)
 from schemas.documents import CrawledFileRecord, HtmlPageRecord, NavigationItem
 
 USER_AGENT = "NITK-AcademicAssistant-Crawler/2.0"
@@ -58,6 +67,19 @@ class CrawlerConfig:
     PROCESSED_DIR: Path = PROCESSED_DIR
 
     MAX_PAGES: int = 500
+    # Pages students depend on most. They are crawled first on every run, on top of the MAX_PAGES
+    # breadth-first budget: a breadth-first crawl from the home page alone never reaches them, which
+    # left the regulations, fee structures and current academic calendars out of the index.
+    PRIORITY_PATHS = (
+        "/academic-calender/",
+        "/program-b-tech-m-tech-regulations/",
+        "/fee-structure/",
+        "/handbook-of-information-2025-26/",
+        "/hostels-3/",
+        "/hostel-charges-mess-electricity-etc-and-payment-instructions-for-students-of-2025-batch/",
+        "/scheme/",
+        "/ug-pg-phd-ordinances/",
+    )
     REQUEST_TIMEOUT: int = 20
     REQUEST_DELAY: float = 0.5
     VERIFY_SSL: bool = True
@@ -88,8 +110,12 @@ class WebCrawler:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         self.session = self._create_session()
         self.visited: Set[str] = set()
-        self.enqueued: Set[str] = {config.BASE_URL}
-        self.queue: deque = deque([config.BASE_URL])
+        self.priority_urls: List[str] = [
+            self.normalize_url(urljoin(config.BASE_URL, path)) for path in config.PRIORITY_PATHS
+        ]
+        start = list(dict.fromkeys(self.priority_urls + [config.BASE_URL]))
+        self.enqueued: Set[str] = set(start)
+        self.queue: deque = deque(start)
         self.robots = self._load_robots()
 
         self.previous_files: Dict[str, Dict] = self._load_previous_files()
@@ -104,6 +130,9 @@ class WebCrawler:
         self.html_pages: List[HtmlPageRecord] = []
         self.navigation: List[NavigationItem] = []
         self.visited_navigation: Set[tuple] = set()
+        # Pages fetched and parsed in this run. Metadata of pages that failed (site down, network
+        # outage) is carried over from the previous crawl instead of being dropped.
+        self.fetched_pages: Set[str] = set()
         self.stats = {"downloaded": 0, "unchanged": 0, "failed": 0}
 
     def _create_session(self) -> requests.Session:
@@ -338,6 +367,7 @@ class WebCrawler:
 
             soup = BeautifulSoup(response.text, "html.parser")
             current_title = self.save_html_page(url, response, soup)
+            self.fetched_pages.add(url)
             for link in soup.select("a[href]"):
                 self.process_link(link, url, current_title)
             time.sleep(self.config.REQUEST_DELAY)
@@ -347,17 +377,40 @@ class WebCrawler:
     def crawl(self) -> None:
         """Execute BFS crawling up to `MAX_PAGES`."""
         print(f"Starting crawler on {self.config.BASE_URL} (robots.txt {'loaded' if self.robots else 'not found'})")
-        while self.queue and len(self.visited) < self.config.MAX_PAGES:
+        budget = self.config.MAX_PAGES + len(self.priority_urls)
+        while self.queue and len(self.visited) < budget:
             current_url = self.queue.popleft()
             if current_url in self.visited:
                 continue
             self.visited.add(current_url)
-            print(f"[{len(self.visited)}/{self.config.MAX_PAGES}] Crawling: {current_url}")
+            print(f"[{len(self.visited)}/{budget}] Crawling: {current_url}")
             self.crawl_page(current_url)
         print(
             f"Crawling completed. Visited {len(self.visited)} pages | files downloaded {self.stats['downloaded']}, "
             f"unchanged {self.stats['unchanged']}, failed {self.stats['failed']}."
         )
+
+    def _carry_over(self, path: Path, model, records: list, page_key: str) -> None:
+        """Keep previous records of pages not fetched in this run, so an outage cannot erase them."""
+        if not path.exists():
+            return
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        current = {self.normalize_url(getattr(r, page_key, "") or "") for r in records}
+        kept = 0
+        for row in previous if isinstance(previous, list) else []:
+            page = self.normalize_url(str(row.get(page_key) or ""))
+            if not page or page in self.fetched_pages or page in current:
+                continue
+            try:
+                records.append(model.model_validate(row))
+                kept += 1
+            except Exception:
+                continue
+        if kept:
+            print(f"Kept {kept} earlier {path.name} entries for pages not fetched in this run.")
 
     def save_metadata(self) -> None:
         """Persist file, page and navigation metadata; keep previously known files not seen this run."""
@@ -368,6 +421,8 @@ class WebCrawler:
                     self.downloaded_files.append(CrawledFileRecord.model_validate(record))
                 except Exception:
                     continue
+        self._carry_over(self.config.PROCESSED_DIR / "html_pages.json", HtmlPageRecord, self.html_pages, "url")
+        self._carry_over(self.config.PROCESSED_DIR / "navigation.json", NavigationItem, self.navigation, "parent_url")
         self.navigation.sort(key=lambda item: (item.parent_title, item.title))
         payloads: Dict[str, List[dict]] = {
             "file_urls.json": [r.model_dump() for r in self.downloaded_files],

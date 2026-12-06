@@ -52,11 +52,18 @@ def evidence_coverage(key_terms: List[str], passage: str) -> float:
     return sum(1 for t in key_terms if t in tokens) / len(key_terms)
 
 
-def load_gold(limit: int | None = None) -> List[Dict[str, str]]:
-    """Load answerable gold QA pairs from all known gold files (deduplicated by question)."""
+CURATED_GOLD = Path(__file__).resolve().parent / "gold_curated.json"
+
+
+def load_gold(limit: int | None = None, paths: List[Path] | None = None) -> List[Dict[str, str]]:
+    """Load answerable gold QA pairs (deduplicated by question).
+
+    `paths` defaults to the auto-generated sets in GOLD_FILES; pass `[CURATED_GOLD]` for the
+    hand-checked set of real student questions.
+    """
     items: List[Dict[str, str]] = []
     seen = set()
-    for path in GOLD_FILES:
+    for path in paths or GOLD_FILES:
         if not path.exists():
             continue
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -70,5 +77,5 @@ def load_gold(limit: int | None = None) -> List[Dict[str, str]]:
             if len(content_tokens(gold)) < 2:
                 continue
             seen.add(q.lower())
-            items.append({"question": q, "gold": gold, "set": path.name})
+            items.append({"question": q, "gold": gold, "set": path.name, "topic": row.get("topic", "")})
     return items[:limit] if limit else items

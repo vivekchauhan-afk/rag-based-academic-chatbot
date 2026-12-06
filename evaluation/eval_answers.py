@@ -16,8 +16,10 @@ import statistics
 import time
 from typing import Any, Dict, List
 
+from pathlib import Path
+
 from config import settings
-from evaluation.common import EVAL_DIR, load_gold
+from evaluation.common import CURATED_GOLD, EVAL_DIR, load_gold
 
 _JUDGE_PROMPT = """You grade a college chatbot's answer against a reference answer.
 
@@ -59,6 +61,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--with-web", action="store_true", help="Allow live official-website search.")
     parser.add_argument("--sleep", type=float, default=2.0, help="Pause between questions (rate limits).")
+    parser.add_argument("--gold", type=Path, action="append", default=None,
+                        help=f"Gold QA file (repeatable). Default: the auto-generated sets. Curated: {CURATED_GOLD}")
     args = parser.parse_args()
 
     from groq import Groq
@@ -74,7 +78,7 @@ def main() -> None:
         pipeline.toolkit.web_search = None
     judge = Groq(api_key=settings.groq_api_key.get_secret_value())
 
-    gold = load_gold()
+    gold = load_gold(paths=args.gold)
     random.Random(args.seed).shuffle(gold)
     sample = gold[: args.n]
     print(f"Evaluating {len(sample)} questions end-to-end (web={'on' if args.with_web else 'off'})")
@@ -118,6 +122,11 @@ def main() -> None:
         "latency_ms_p50": lat[len(lat) // 2] if lat else 0.0,
         "latency_ms_p95": lat[int(0.95 * (len(lat) - 1))] if lat else 0.0,
         "web": args.with_web,
+        "accuracy_by_topic": {
+            topic: round(statistics.mean(r["score"] for r in group), 3)
+            for topic in sorted({r.get("topic", "") for r in graded if r.get("topic")})
+            for group in [[r for r in graded if r.get("topic") == topic]]
+        },
     }
     EVAL_DIR.mkdir(parents=True, exist_ok=True)
     out = EVAL_DIR / f"answers_{args.label}.json"

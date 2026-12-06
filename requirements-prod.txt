@@ -28,3 +28,7 @@ transformers>=4.46.0
 beautifulsoup4>=4.12.3
 PyMuPDF>=1.24.0; platform_system != "Windows" or python_version < "3.13"
 tqdm>=4.66.0
+
+# Observability (all free; Sentry is optional and only used when SENTRY_DSN is set)
+prometheus-client>=0.20.0
+sentry-sdk[fastapi]>=2.14.0
