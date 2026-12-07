@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Literal, Tuple
 
-from retrieval.query_analysis import analyze_query
+from retrieval.query_analysis import analyze_query, normalize_degrees
 
 IntentName = Literal["download", "navigate", "information", "calculator"]
 
@@ -119,12 +119,14 @@ def _score(text: str, rules: List[Tuple[re.Pattern, float, str]]) -> Tuple[float
     return total, signals
 
 
-_CLAUSE_SPLIT = re.compile(r"[?.!;\n]+|\b(?:also|plus|aur)\b", re.I)
+# A full stop ends a clause only before whitespace or the end of the text: "B.Tech", "M.Sc" and "Ph.D"
+# must stay whole (splitting them sent "Download the B" to the file search).
+_CLAUSE_SPLIT = re.compile(r"[?!;\n]+|\.+(?=\s|$)|\b(?:also|plus|aur)\b", re.I)
 
 
 def _lookup_clause(text: str, rules: List[Tuple[re.Pattern, float, str]]) -> str:
     """In a mixed request, the clause that asks for the file/page; otherwise the whole message."""
-    clauses = [c.strip(" ,") for c in _CLAUSE_SPLIT.split(text) if c and c.strip(" ,")]
+    clauses = [c.strip(" ,") for c in _CLAUSE_SPLIT.split(normalize_degrees(text)) if c and c.strip(" ,")]
     if len(clauses) <= 1 or not rules:
         return text
     best = max(clauses, key=lambda c: _score(c, rules)[0])

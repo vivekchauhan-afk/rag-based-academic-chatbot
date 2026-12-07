@@ -181,6 +181,27 @@ def _segments(text: str) -> List[Dict[str, object]]:
 # Chunk builders
 # ---------------------------------------------------------------------------
 
+_CAPTION_MAX_WORDS = 40
+
+
+def table_caption(prose: str) -> str:
+    """
+    The short text right above a table ("Fee Structure for ... Income Greater than 5 Lakhs"),
+    repeated in every piece of the table so each row keeps its context. Pages often hold several
+    tables with the same rows (one per income group, batch or programme) that differ only by
+    caption; without it the LLM cannot tell them apart. Returns "" when the text is too long to
+    be a caption.
+    """
+    lines = [clean_text(l) for l in prose.splitlines() if l.strip()]
+    if not lines:
+        return ""
+    whole = " ".join(lines)
+    if len(whole.split()) <= _CAPTION_MAX_WORDS:
+        return whole
+    last = lines[-1]
+    return last if len(last.split()) <= _CAPTION_MAX_WORDS else ""
+
+
 def split_table_block(paragraph: str, max_words: int = MAX_WORDS, max_tokens: Optional[int] = None) -> List[str]:
     """
     Split a table into pieces that each repeat the header.
@@ -376,12 +397,20 @@ def chunk_documents(
                 emit(_pack_sentences(pending, max_tokens, overlap_tokens), pending_section, False)
             pending, pending_tokens = [], 0
 
+        previous: Optional[Dict[str, object]] = None
         for seg in _segments(text):
             section = str(seg.get("section") or "")
             if seg["kind"] == "table":
                 flush_prose()
-                emit(split_table_block("\n".join(seg["lines"]), max_tokens=max_tokens), section, True)  # type: ignore[arg-type]
+                caption = table_caption(str(previous["text"])) if previous and previous["kind"] == "prose" else ""
+                budget = max_tokens - (count_tokens([caption])[0] if caption else 0)
+                pieces = split_table_block("\n".join(seg["lines"]), max_tokens=max(budget, max_tokens // 2))  # type: ignore[arg-type]
+                if caption:
+                    pieces = [f"{caption}\n{piece}" for piece in pieces]
+                emit(pieces, section, True)
+                previous = seg
                 continue
+            previous = seg
             sentences = split_sentences(str(seg["text"]))
             if not sentences:
                 continue

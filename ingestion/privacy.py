@@ -22,6 +22,11 @@ _HEADER_GRADE_RE = re.compile(r"(?i)\b(?:cgpa|sgpa|o?gpa|marks|grade|percentage|
 _ROLL_RE = re.compile(r"(?<![\d.,/-])\d{6,9}(?![\d.,/-])")
 _CGPA_RE = re.compile(r"(?<![\d.])(?:[4-9]|10)\.\d{2,4}(?![\d.])")
 _NAME_WORD_RE = re.compile(r"\b[A-Z][a-z]{2,}\b")
+_AMOUNT_RE = re.compile(r"(?<![\w.])\d[\d,]*(?![\w.])")
+_FEE_ROW_RE = re.compile(
+    r"(?i)\b(?:fees?|tuition|seater|seat\s+rent|charges|total|room|mess|deposit|advance|security|fund)\b"
+)
+_CONTACT_RE = re.compile(r"@|\b(?:phone|mobile|tel|fax|e-?mail)\b|\b[6-9]\d{9}\b", re.IGNORECASE)
 _NON_NAME_WORDS = {
     "Professor", "Associate", "Assistant", "Rs", "Lacs", "Lakh", "Lakhs", "Department", "Engineering",
     "Total", "Grand", "Annexure", "Item", "Pay", "Level", "Scale", "Basic", "Amount", "Board", "Institute",
@@ -43,7 +48,14 @@ def is_student_record_line(line: str) -> bool:
         return False
     names = [w for w in _NAME_WORD_RE.findall(line) if w not in _NON_NAME_WORDS]
     has_cgpa = bool(_CGPA_RE.search(line))
-    return (has_cgpa and len(names) >= 1) or (len(names) >= 2 and len(line.split()) <= 30)
+    if has_cgpa:
+        return len(names) >= 1
+    # A fee row ("| Tuition Fee (per sem) | 62500 | ... | 500000 |") has a 6-digit total that looks
+    # like a roll number. Exempt rows that name a fee item and carry several amounts, but never rows
+    # with contact details.
+    if _FEE_ROW_RE.search(line) and len(_AMOUNT_RE.findall(line)) >= 4 and not _CONTACT_RE.search(line):
+        return False
+    return len(names) >= 2 and len(line.split()) <= 30
 
 
 def _split_markdown_tables(text: str) -> List[Tuple[bool, List[str]]]:

@@ -5,7 +5,7 @@ from typing import Optional, Sequence, Union
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-from config import resolve_device, settings
+from config import load_hf_model, resolve_device, settings
 
 
 class EmbeddingService:
@@ -22,7 +22,7 @@ class EmbeddingService:
         self.model_name = model_name
         self.device = device or resolve_device()
         self.batch_size = batch_size
-        self.model = SentenceTransformer(model_name, device=self.device)
+        self.model = load_hf_model(SentenceTransformer, model_name, device=self.device)
         self.model.max_seq_length = max_seq_length
         if use_fp16 and self.device.startswith("cuda"):
             self.model.half()

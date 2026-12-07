@@ -202,3 +202,27 @@ def test_bm25_punctuation_tokenization_and_context_builder():
     assert max_score == 3.2
     assert len(sources) == 3
     assert "Chunk three" not in ctx
+
+
+def test_table_piece_is_expanded_to_the_whole_table_on_its_page():
+    from pipeline.context_builder import ContextBuilder
+    from tools.academic_tools import EducationalToolkit
+
+    caption = "Fee Structure for Students having Annual Family Income Between 1 Lakh to 5 Lakhs"
+    head = "| Particulars | 1st Sem | Total |\n|---|---|---|"
+    pieces = [
+        f"{caption}\n{head}\n| Tuition Fee (per sem) | 20833 | 166664 |\n| Alumni Fund | 2700 | 2700 |",
+        f"{caption}\n{head}\n| Seat Rent | 5500 | 44000 |",
+        f"{caption}\n{head}\n| Total Fee Hosteller (Triple Seater) | 72233 | 388464 |",
+    ]
+    meta = [{"id": i + 1, "text": t, "source": "fees.pdf", "page": 2, "is_table": True} for i, t in enumerate(pieces)]
+    meta.append({"id": 4, "text": "Other page", "source": "fees.pdf", "page": 3, "is_table": True})
+    kit = EducationalToolkit(hybrid_retriever=None, reranker=None, context_builder=ContextBuilder(), metadata=meta,
+                             document_urls=[], navigation_pages=[])
+
+    whole = kit.expand_table(dict(meta[1]))["text"]
+    assert "20833" in whole and "5500" in whole and "72233" in whole and "Other page" not in whole
+    assert whole.count(caption) == 1 and whole.count("| Particulars |") == 1
+    # A tight budget keeps the matched piece and its nearest neighbours only.
+    assert "5500" in kit.expand_table(dict(meta[1]), max_chars=len(pieces[1]) + 10)["text"]
+    assert kit.expand_table({"id": 9, "text": "prose", "is_table": False})["text"] == "prose"

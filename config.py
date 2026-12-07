@@ -134,6 +134,10 @@ class AppSettings(BaseSettings):
     sentry_traces_sample_rate: float = Field(default=0.1, ge=0.0, le=1.0)
     # Enable the Prometheus /metrics endpoint. Disable if you prefer not to expose it.
     metrics_enabled: bool = Field(default=True)
+    # Reuse final answers to repeated standalone questions for this many seconds (0 disables).
+    # Each LLM answer costs ~5 000 tokens of the Groq free-tier daily budget.
+    answer_cache_ttl_seconds: int = Field(default=21_600, ge=0, le=604_800)
+    answer_cache_max_entries: int = Field(default=1000, ge=1, le=100_000)
     # Per-IP ceilings. Generous because a whole campus can share one NAT address.
     session_rate_limit_per_minute: int = Field(default=20, ge=1, le=6000)
     chat_ip_rate_limit_per_minute: int = Field(default=180, ge=1, le=100000)
@@ -226,6 +230,26 @@ def resolve_device() -> str:
         return "cuda" if torch.cuda.is_available() else "cpu"
     except Exception:
         return "cpu"
+
+
+def load_hf_model(factory, model_name: str, **kwargs):
+    """
+    Build a Hugging Face model from its cached snapshot folder, going online only if it is not cached.
+
+    Loading by name checks the Hub for updates, and `local_files_only=True` alone does not stop every
+    lookup in sentence-transformers 5.x. With no network (a DNS failure during a restart) the
+    knowledge base came up in degraded mode although every model file was on disk. A local path
+    never touches the network.
+    """
+    if not Path(model_name).exists():
+        try:
+            from huggingface_hub import snapshot_download
+
+            local = snapshot_download(model_name, local_files_only=True)
+            return factory(local, **kwargs)
+        except Exception:
+            pass  # not cached (or incomplete): download below
+    return factory(model_name, **kwargs)
 
 # =========================================================
 # UI CONSTANTS (Public-safe, no internal model details)

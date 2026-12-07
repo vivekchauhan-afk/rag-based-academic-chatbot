@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
-from evaluation.common import CURATED_GOLD, EVAL_DIR, answer_key_terms, evidence_coverage, load_gold
+from evaluation.common import CURATED_GOLD, EVAL_DIR, answer_key_terms, evidence_coverage, load_gold, same_document
 
 
 class _NoLLM:
@@ -28,10 +28,10 @@ class _NoLLM:
         raise RuntimeError("LLM must not be called during retrieval evaluation")
 
 
-def _passages(pipeline, question: str, top_k: int) -> List[str]:
+def _passages(pipeline, question: str, top_k: int) -> List[Dict[str, Any]]:
     payload, *_ = pipeline.toolkit.search_academic_docs({"query": question, "top_k": top_k})
     data = json.loads(payload)
-    return [p.get("text", "") for p in data.get("passages", [])]
+    return [{"text": p.get("text", ""), "url": p.get("url", "")} for p in data.get("passages", [])]
 
 
 def main() -> None:
@@ -61,7 +61,9 @@ def main() -> None:
         latencies.append((time.perf_counter() - start) * 1000)
 
         key_terms = answer_key_terms(item["question"], item["gold"])
-        coverages = [evidence_coverage(key_terms, p) for p in passages]
+        coverages = [evidence_coverage(key_terms, p["text"]) for p in passages]
+        # Judge-free check for rows that name their source: did the right official document come back?
+        source_rank = next((r for r, p in enumerate(passages, start=1) if same_document(p["url"], item.get("url", ""))), None)
         first_hit = next((r for r, c in enumerate(coverages, start=1) if c >= args.threshold), None)
         rows.append(
             {
@@ -70,6 +72,8 @@ def main() -> None:
                 "set": item["set"],
                 "topic": item.get("topic", ""),
                 "first_hit_rank": first_hit,
+                "has_source": bool(item.get("url")),
+                "source_rank": source_rank,
                 "best_coverage": max(coverages) if coverages else 0.0,
                 "n_passages": len(passages),
             }
@@ -94,6 +98,11 @@ def main() -> None:
         "latency_ms_p50": round(statistics.median(latencies), 1) if latencies else 0.0,
         "latency_ms_p95": round(sorted(latencies)[int(0.95 * (len(latencies) - 1))], 1) if latencies else 0.0,
         "threshold": args.threshold,
+        # Share of rows with a known source document whose document appeared in the top-k passages.
+        "source_hit@k": (
+            round(sum(1 for r in rows if r["has_source"] and r["source_rank"]) / sum(1 for r in rows if r["has_source"]), 4)
+            if any(r["has_source"] for r in rows) else None
+        ),
         "hit@k_by_topic": {
             topic: round(sum(1 for r in group if r["first_hit_rank"]) / len(group), 3)
             for topic in sorted({r["topic"] for r in rows if r["topic"]})

@@ -43,6 +43,7 @@ from generation.prompts import build_rag_messages
 from guardrails.links import enforce_official_links, is_official_url
 from guardrails.policy import is_greeting_or_meta
 from guardrails.service import GuardrailManager
+from pipeline.answer_cache import AnswerCache
 from pipeline.context_builder import ContextBuilder
 from retrieval.intent import RoutedIntent, route_intent
 from schemas.chat import ChatRequest, ChatResponse, ChatTurn, DownloadItem, ToolExecutionTrace
@@ -133,6 +134,7 @@ class RAGPipeline:
         self._reranker = None
         self._reload_lock = threading.Lock()
         self.load_error: str = ""
+        self.answer_cache = AnswerCache(settings.answer_cache_ttl_seconds, settings.answer_cache_max_entries)
 
         # Public snapshot attributes (replaced together by `_install`).
         self.metadata: List[Dict[str, Any]] = []
@@ -296,6 +298,7 @@ class RAGPipeline:
                 logger.error("New index failed to load (%s); keeping version %s", snap["error"], self.index_version)
                 return False
             self._install(snap)
+            self.answer_cache.clear()  # entries are keyed by version; drop the old ones to free memory
             logger.info("Knowledge base reloaded: version=%s chunks=%d", self.index_version, len(self.metadata))
             return True
 
@@ -408,6 +411,17 @@ class RAGPipeline:
         ctx = RequestContext()
         query = self.retrieval_query(safe_question, req.history)
         routed = route_intent(safe_question)
+        # Repeated standalone question against the same index: reuse the earlier answer (no LLM call).
+        cacheable = not req.history and not routed.wants_latest
+        index_version = self.index_version
+        if cacheable:
+            cached = self.answer_cache.get(safe_question, index_version)
+            if cached is not None:
+                yield {"type": "final", "response": cached.model_copy(update={
+                    "latency_ms": round((time.perf_counter() - start) * 1000.0, 2),
+                    "pii_redacted": pii_redacted,
+                })}
+                return
         yield {
             "type": "intent",
             "intent": routed.primary,
@@ -575,7 +589,7 @@ class RAGPipeline:
             _, suggestions = toolkit.navigate_institute_website({"query": query[:300], "max_results": 3})
             ctx.add_navigation([n for n in suggestions if n.score >= _SUGGESTION_MIN_SCORE])
 
-        yield {"type": "final", "response": self._response(
+        final = self._response(
             start,
             answer=safe_answer,
             sources=sources[: settings.max_sources],
@@ -587,7 +601,11 @@ class RAGPipeline:
             pii_redacted=pii_redacted or bool(final_decision.pii_detected),
             confidence=round(confidence, 3),
             intent=routed.primary,
-        )}
+        )
+        # Cache only grounded answers: an answer without sources may be a transient failure.
+        if cacheable and cited and not leaked:
+            self.answer_cache.put(safe_question, index_version, final)
+        yield {"type": "final", "response": final}
 
     def ask(
         self,

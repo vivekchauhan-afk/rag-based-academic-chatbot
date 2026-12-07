@@ -29,6 +29,49 @@ _CATEGORY_RES = [(name, re.compile(p, re.IGNORECASE)) for name, p in _CATEGORY_H
 
 _YEAR_RE = re.compile(r"(?<!\d)(20[0-3]\d|19[89]\d)(?:\s*[-–/]\s*(\d{2}|\d{4}))?(?!\d)")
 _MEETING_RE = re.compile(r"(?i)\b(\d{1,3})\s*(?:st|nd|rd|th)\s+(?:bog|board|senate|meeting)\b")
+# Questions about the meeting records themselves ("what did the BoG approve on ...", "senate minutes").
+_ABOUT_MEETINGS_RE = re.compile(
+    r"(?i)\b(?:bog|board\s+of\s+governors?|senate|minutes|agenda|meetings?|resolutions?|resolved|"
+    r"approved\s+by|ratif(?:y|ied|ication))\b"
+)
+
+
+# Degree names are written many ways ("B.Tech", "B. Tech", "BTech", and "B.Teh" in one official file
+# name). Split on punctuation they become "b" + "tech", and "tech" then matches "Technology" in every
+# title, so a B.Tech request returned MBA fee structures. Fold each spelling to one token first.
+_DEGREE_RES = [
+    (re.compile(r"(?i)(?<![a-z0-9])([bm])\s*\.?\s*te(?:c)?h(?![a-z0-9])\.?"), r"\1tech"),
+    (re.compile(r"(?i)(?<![a-z0-9])b\s*\.?\s*arch(?![a-z0-9])\.?"), "barch"),
+    (re.compile(r"(?i)(?<![a-z0-9])([bm])\s*\.?\s*sc(?![a-z0-9])\.?"), r"\1sc"),
+    (re.compile(r"(?i)(?<![a-z0-9])ph\s*\.?\s*d(?![a-z0-9])\.?"), "phd"),
+    (re.compile(r"(?i)(?<![a-z0-9])m\s*\.?\s*b\s*\.?\s*a(?![a-z0-9])\.?"), "mba"),
+    (re.compile(r"(?i)(?<![a-z0-9])m\s*\.?\s*c\s*\.?\s*a(?![a-z0-9])\.?"), "mca"),
+]
+
+
+def normalize_degrees(text: str) -> str:
+    for rx, repl in _DEGREE_RES:
+        text = rx.sub(repl, text or "")
+    return text
+
+
+_INSTITUTE_RE = re.compile(
+    r"(?i)(?:\b(?:at|of|in|for)\s+)?(?:\bthe\s+)?(?:\bnit\s*-?\s*(?:kurukshetra|kkr)\b|\bnitkkr\b|"
+    r"\bnational\s+institute\s+of\s+technology,?\s*(?:\(\s*nit\s*\)\s*)?kurukshetra\b)"
+)
+
+
+def strip_institute_name(question: str) -> str:
+    """
+    Drop "at NIT Kurukshetra" (and variants) from a search query.
+
+    Every indexed document is about the institute, so the name adds no information, but it
+    dominates short query embeddings and pulls generic "National Institute of Technology,
+    Kurukshetra" pages above the passage that answers the question (measured: the grade-point
+    table fell out of the top 5 000 dense hits with the name, and ranked first without it).
+    """
+    stripped = " ".join(_INSTITUTE_RE.sub(" ", question or "").split()).strip(" ,?")
+    return stripped if len(stripped.split()) >= 2 else (question or "")
 
 
 @dataclass
@@ -37,6 +80,8 @@ class QueryIntent:
     wants_latest: bool = False
     categories: List[str] = field(default_factory=list)
     meeting_number: Optional[int] = None
+    # True when the user asks about BoG/Senate proceedings rather than a rule or fact.
+    about_meetings: bool = False
 
     @property
     def primary_category(self) -> Optional[str]:
@@ -58,4 +103,5 @@ def analyze_query(question: str) -> QueryIntent:
         wants_latest=wants_latest,
         categories=categories,
         meeting_number=int(meeting.group(1)) if meeting else None,
+        about_meetings=bool(meeting) or bool(_ABOUT_MEETINGS_RE.search(q)),
     )

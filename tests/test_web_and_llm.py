@@ -120,3 +120,16 @@ def test_chat_stream_endpoint_emits_ndjson_events():
     events = [json.loads(line) for line in resp.text.splitlines() if line.strip()]
     assert [e["type"] for e in events] == ["status", "token", "final"]
     assert events[-1]["response"]["answer"] == "75% [1]"
+
+
+def test_request_options_follow_the_model_family():
+    llm = GroqLLM.__new__(GroqLLM)
+    llm.temperature, llm.max_tokens, llm.reasoning_budget, llm.reasoning_effort = 0.1, 500, 256, "low"
+    msgs = [{"role": "user", "content": "q"}]
+    qwen = llm._kwargs("qwen/qwen3.8-27b", msgs, None)
+    assert qwen["reasoning_format"] == "hidden" and "reasoning_effort" not in qwen
+    assert qwen["max_completion_tokens"] == 756  # thinking tokens are budgeted too
+    oss = llm._kwargs("openai/gpt-oss-120b", msgs, None)
+    assert oss["reasoning_effort"] == "low" and "reasoning_format" not in oss
+    plain = llm._kwargs("some/other-model", msgs, None)
+    assert plain["max_completion_tokens"] == 500 and "reasoning_effort" not in plain

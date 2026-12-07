@@ -79,6 +79,12 @@ if _PROMETHEUS_AVAILABLE:
         "1 when the vector index is loaded and healthy.",
         registry=_REGISTRY,
     )
+    ANSWER_CACHE = Gauge(
+        "assistant_answer_cache",
+        "Answer cache counters since process start (hits, misses) and current size (entries).",
+        labelnames=("kind",),
+        registry=_REGISTRY,
+    )
     KB_CHUNKS = Gauge(
         "assistant_knowledge_base_chunks",
         "Number of indexed text chunks in the loaded snapshot.",
@@ -116,6 +122,14 @@ def set_knowledge_base(ready: bool, chunks: int) -> None:
         return
     KB_READY.set(1 if ready else 0)
     KB_CHUNKS.set(max(0, int(chunks)))
+
+
+def set_answer_cache(hits: int, misses: int, entries: int) -> None:
+    if not _PROMETHEUS_AVAILABLE:
+        return
+    ANSWER_CACHE.labels(kind="hits").set(hits)
+    ANSWER_CACHE.labels(kind="misses").set(misses)
+    ANSWER_CACHE.labels(kind="entries").set(entries)
 
 
 def render_metrics() -> tuple[bytes, str]:

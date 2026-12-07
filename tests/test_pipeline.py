@@ -172,3 +172,46 @@ def test_request_context_numbering_is_per_request_and_deduplicated():
     assert first[0]["n"] == 1 and [p["n"] for p in again] == [1, 2]
     assert ctx.best_relevance == 0.7
     assert RequestContext().passages == []
+
+
+def _count_llm_calls(llm):
+    calls = {"n": 0}
+    original = llm.stream_with_tools
+
+    def counting(*args, **kwargs):
+        calls["n"] += 1
+        yield from original(*args, **kwargs)
+
+    llm.stream_with_tools = counting
+    return calls
+
+
+def test_repeated_standalone_question_is_served_from_cache(make_pipeline):
+    pipe, llm, _ = make_pipeline("B.Tech students need at least 75% attendance [1].")
+    calls = _count_llm_calls(llm)
+    first = pipe.ask("What is the attendance requirement at NIT Kurukshetra?")
+    second = pipe.ask("what is the attendance requirement at NIT Kurukshetra")  # case/punctuation differ
+    assert calls["n"] == 1
+    assert second.answer == first.answer and second.sources == first.sources
+    assert pipe.answer_cache.hits == 1
+
+
+def test_cache_is_bypassed_for_followups_and_new_index_versions(make_pipeline):
+    pipe, llm, _ = make_pipeline("B.Tech students need at least 75% attendance [1].")
+    calls = _count_llm_calls(llm)
+    q = "What is the attendance requirement at NIT Kurukshetra?"
+    pipe.ask(q)
+    pipe.ask(q, history=[ChatTurn(role="user", content="Tell me about exams at NIT Kurukshetra")])
+    assert calls["n"] == 2  # a question with history is never answered from the cache
+    pipe.index_version = "2026-12-08T00:00:00+00:00"
+    pipe.ask(q)
+    assert calls["n"] == 3  # a new index version never reuses old answers
+
+
+def test_ungrounded_answers_are_not_cached(make_pipeline):
+    pipe, llm, _ = make_pipeline("I could not find this in the official documents.", relevance=0.05, web=False)
+    calls = _count_llm_calls(llm)
+    q = "What is the attendance requirement at NIT Kurukshetra?"
+    pipe.ask(q)
+    pipe.ask(q)
+    assert calls["n"] == 2 and len(pipe.answer_cache) == 0

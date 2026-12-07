@@ -3,7 +3,7 @@
 from ingestion.chunk_data import chunk_documents, split_sentences, split_table_block
 from ingestion.doc_metadata import classify, find_date, infer_metadata
 from ingestion.extract_data import remove_repeating_margins, table_rows_to_markdown
-from ingestion.privacy import PRIVACY_NOTE, scrub_student_records
+from ingestion.privacy import PRIVACY_NOTE, is_student_record_line, scrub_student_records
 from ingestion.text_quality import build_vocabulary, is_garbled_line, real_word_ratio
 
 
@@ -74,6 +74,17 @@ def test_student_records_are_scrubbed_but_pay_tables_kept():
     cleaned, stats = scrub_student_records(pay)
     assert "144200" in cleaned and stats["tables_removed"] == 0
 
+    # A fee row's 6-digit total looks like a roll number; it must survive (it once hid the tuition).
+    fee = ("| Particulars of Fee (Rs.) | 1st Sem | IInd Sem | IIIrd Sem | Total |\n|---|---|---|---|---|\n"
+           "| Tuition Fee (per sem) | 62500 | 62500 | 62500 | 500000 |\n| Seat Rent | 5500 | 5500 | 5500 | 44000 |")
+    cleaned, stats = scrub_student_records(fee)
+    assert "62500" in cleaned and stats["lines_removed"] == 0
+    assert is_student_record_line("| 1 | 109169 | Parveen Mittal | Charan Das Mittal |")
+    assert not is_student_record_line("| Tuition Fee (per sem) | 62500 | 62500 | 62500 | 500000 |")
+    # Rows with several numbers but no fee item, or with contact details, stay private.
+    assert is_student_record_line("| 6 | 3134506 | Deepak Singh Rajput | | Surendra Singh | 9:0645 |")
+    assert is_student_record_line("| Akanksha Rawat (Structural) 9760835931 324102305@nitkkr.ac.in | Total 1 2 3 |")
+
 
 def test_garbled_text_detection():
     pages = ["The Board approved the proposal for hostel fees and academic calendar."] * 5
@@ -103,6 +114,27 @@ def test_markdown_table_split_repeats_header():
     pieces = split_table_block(table, max_tokens=120)
     assert len(pieces) > 3
     assert all(p.startswith("| No | Subject | Credits |\n|---|---|---|") for p in pieces)
+
+
+def test_table_chunks_keep_the_caption_that_tells_identical_tables_apart():
+    # Same rows, different income group: only the caption above each table distinguishes them.
+    def page(n, caption, tuition):
+        rows = "\n".join(f"| Item {i} fee (per sem) | {100 * i} | {100 * i} |" for i in range(60))
+        return {
+            "text": f"NATIONAL INSTITUTE OF TECHNOLOGY, KURUKSHETRA\nFee Structure for {caption}\n\n"
+                    f"| Particulars | 1st Sem | 2nd Sem |\n|---|---|---|\n| Tuition Fee (per sem) | {tuition} | {tuition} |\n{rows}",
+            "source": "fees.pdf", "page": n, "url": "https://nitkkr.ac.in/fees.pdf", "doc_type": "pdf",
+            "title": "B.Tech fee structure AY 2026-27", "category": "fees", "year": 2026,
+        }
+
+    chunks = chunk_documents([page(1, "Income Greater than 5 Lakhs", 62500), page(2, "Income Between 1 Lakh to 5 Lakhs", 20833)],
+                             max_tokens=160)
+    tables = [c for c in chunks if c.is_table]
+    assert len(tables) > 2
+    for c in tables:
+        caption = "Greater than 5 Lakhs" if c.page == 1 else "Between 1 Lakh to 5 Lakhs"
+        assert caption in c.text.splitlines()[0]
+        assert "| Particulars | 1st Sem | 2nd Sem |" in c.text
 
 
 def test_chunks_carry_provenance_header_and_metadata():
@@ -163,3 +195,28 @@ def test_crawler_outage_keeps_previous_navigation_and_pages(tmp_path, monkeypatc
     pages = json.loads((tmp_path / "html_pages.json").read_text(encoding="utf-8"))
     assert {n["title"] for n in nav} == {"Fee Structure", "Calendar"}
     assert [p["url"] for p in pages] == ["https://nitkkr.ac.in/academics"]
+
+
+def test_crawler_never_downloads_student_record_files():
+    from ingestion.website_crawler import CrawlerConfig
+
+    private = CrawlerConfig.PRIVATE_FILE_RE
+    for name in ("Result-B.Tech-5th-Sem.pdf", "Provisional-Roll-Sheet-of-B.Tech_.-2025-Batch.pdf",
+                 "Merit-List-PhD.pdf", "marks_statement.pdf", "Fee-Defaulter-List.pdf"):
+        assert private.search(name), name
+    for name in ("Academic-Calendar-for-AY-2026-2027.pdf", "B.Teh_.-4-year-fee-structure-AY-2026-27.pdf",
+                 "Reappear-Datesheet-Dec-2026.pdf", "HANDBOOK-2025-26-Final.pdf"):
+        assert not private.search(name), name
+
+
+def test_crawler_checkpoints_metadata_during_the_crawl(monkeypatch):
+    from ingestion.website_crawler import CrawlerConfig, WebCrawler
+
+    monkeypatch.setattr(WebCrawler, "_load_robots", lambda self: None)
+    monkeypatch.setattr(WebCrawler, "crawl_page", lambda self, url: None)
+    saves = []
+    monkeypatch.setattr(WebCrawler, "save_metadata", lambda self: saves.append(len(self.visited)))
+    config = CrawlerConfig(max_pages=5)
+    config.CHECKPOINT_EVERY = 2
+    WebCrawler(config).crawl()
+    assert saves and all(n % 2 == 0 for n in saves)  # a killed crawl loses at most CHECKPOINT_EVERY pages
