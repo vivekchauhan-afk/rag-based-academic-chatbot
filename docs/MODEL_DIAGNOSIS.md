@@ -123,7 +123,20 @@ Retrieval, checked set (36), from `stages_curated_*.json`:
 Auto set (519 clean questions): v5 matches the old baseline (298 vs 298 OK; 58.2% vs 58.8%), so
 the gains on real questions did not cost the generic set.
 
-End-to-end answers: see `answers_*.json`; summary in the next section once the final run completes.
+End-to-end answers (`answers_curated_v5.json`, judge gpt-oss-20b, web search off):
+
+| Run | Graded | Judge accuracy | Fully correct |
+|---|---|---|---|
+| First evaluation (before these changes) | 36 | 72% | n/a |
+| After all changes | 21 of 36 | **90.5%** | **85.7%** |
+
+Every graded topic scored 100% (fees, hostel, calendar, attendance, admissions, Hinglish, duration,
+absence) except two partial answers: the minimum CGPA for B.Tech and M.Tech degrees was stated
+correctly but the extra condition (D grade or better in every course) was left out.
+15 questions are ungraded: network outages and then the Groq free-tier daily limit
+(200,000 tokens per model per day) stopped them. They are not counted as wrong. To finish them:
+`py -3.12 -m evaluation.eval_answers --label curated_v5 --resume --gold evaluation/gold_curated.json --n 36 --sleep 30 --judge-model openai/gpt-oss-20b`.
+
 
 ## What still limits the assistant
 
