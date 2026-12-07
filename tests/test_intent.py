@@ -63,3 +63,12 @@ def test_freshness_is_carried_through():
 def test_give_verb_alone_is_not_a_download():
     routed = route_intent("give me information about hostels")
     assert routed.primary == "information" and not routed.wants_download
+
+
+def test_degree_abbreviations_do_not_split_the_file_request():
+    from retrieval.intent import route_intent
+
+    assert route_intent("Download the B.Tech fee structure").lookup_query in ("", "Download the B.Tech fee structure")
+    mixed = route_intent("When do exams start? also send the B.Tech calendar pdf")
+    assert "tech calendar" in mixed.lookup_query.lower()
+    assert route_intent("M.Sc. Physics syllabus pdf bhejo").lookup_query.startswith("M")

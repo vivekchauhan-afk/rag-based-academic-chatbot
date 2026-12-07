@@ -42,23 +42,25 @@ college and assistant hosts. `settings.validate_production()` passes.
 Streamlit frontend needs the same `FRONTEND_SIGNING_SECRET` as the API.
 
 ### 5. Curated evaluation set
-`evaluation/gold_curated.json` holds 51 hand-written student questions grounded in the actual
-NIT Kurukshetra documents (attendance, CGPA, fee structure by batch, hostel charges, academic
-calendar, admissions by programme, placements, scholarships, scheme & syllabi, ordinances, leave
-rules, internships, convocation, foreign-student registration, two off-topic probes, an
-architecture probe, one greeting, two Hinglish questions, two download requests). Each row has
-a `topic` field so both evaluation scripts can print per-topic accuracy.
+`evaluation/gold_curated.json` holds 36 student questions. Each answer was checked by hand against
+the official document named in its `source` and `url` fields (Handbook 2025-26, Program
+Regulations, the revised 2026-27 calendar, the 2026-30 B.Tech fee structure, hostel charges and
+rules). An earlier 51-question version was written partly from general knowledge and described
+as grounded; several of its answers were wrong (grade scale, minimum CGPA), so it was replaced.
 
-Both evaluation scripts now take a repeatable `--gold` argument. Run after the new index is
-loaded:
+The layer-by-layer diagnosis, the fixes it led to and the before/after numbers are in
+[MODEL_DIAGNOSIS.md](MODEL_DIAGNOSIS.md). Evaluation commands:
 
 ```powershell
-py -3.12 -m evaluation.eval_retrieval --label v2 --gold evaluation/gold_curated.json
-py -3.12 -m evaluation.eval_answers   --label v2 --gold evaluation/gold_curated.json --n 51
+py -3.12 -m evaluation.eval_stages     --label vX --gold evaluation/gold_curated.json   # where evidence is lost (no LLM)
+py -3.12 -m evaluation.eval_stages     --label vX_auto                                   # regression check, 835 auto questions
+py -3.12 -m evaluation.eval_generation --label vX --config openai/gpt-oss-120b:low       # LLM given the right evidence
+py -3.12 -m evaluation.eval_answers    --label vX --gold evaluation/gold_curated.json --n 36
+py -3.12 -m evaluation.eval_behaviour  --label vX                                        # refusals, downloads, navigation
 ```
 
-The second script uses Groq calls on the configured key (one answer + one judge call per
-question — about 100 calls).
+The LLM-based evaluations use the Groq free tier (about 35 full answers per model per day), so
+run them sparingly; `eval_generation` resumes where a daily limit stopped it.
 
 ## What still needs to happen outside the code
 

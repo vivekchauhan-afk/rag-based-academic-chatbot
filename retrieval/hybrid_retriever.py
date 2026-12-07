@@ -56,6 +56,28 @@ _YEAR_PRIOR = 0.006
 _CATEGORY_PRIOR = 0.003
 _RECENCY_PRIOR = 0.008
 
+# Source authority. Three quarters of the index is BoG/Senate agenda and minutes: proposals and
+# decisions from 2006 onward, many since superseded. For a rule or a fact ("grade points", "MCA
+# intake") the current standing document (Handbook, Regulations, fee structure, calendar) is the
+# answer, so it is preferred and meeting records are mildly demoted — unless the question is about
+# the meetings themselves. Values are in RRF units (fusion) and reranker-probability units (rerank).
+_MEETING_CATEGORIES = frozenset({"bog_agenda", "bog_minutes", "senate"})
+_STANDING_TITLE_RE = re.compile(
+    r"(?i)hand\s*book|\bregulations?\b|\bordinances?\b|fees?\s*str[uc]+ture|hostel\s+(?:charges|rules)|"
+    r"academic\s+calend[ae]r"
+)
+_STANDING_CATEGORIES = frozenset({"fees", "calendar", "hostel"})
+_STANDING_RRF = 0.004
+_MEETING_RRF = -0.002
+_STANDING_RERANK = 0.06
+_MEETING_RERANK = -0.04
+# Fee structures, calendars and hostel charges are reissued every year: prefer newer editions.
+_EDITION_RECENCY_RERANK = 0.1
+_EDITION_WINDOW_YEARS = 3
+# Candidate slots reserved for standing documents found by a deeper search restricted to them.
+_STANDING_SLOTS = 8
+_STANDING_DEPTH = 1500
+
 
 class HybridRetriever:
     """Combines dense semantic search (FAISS) and lexical search (BM25) via weighted RRF."""
@@ -64,6 +86,7 @@ class HybridRetriever:
         self.faiss_retriever = faiss_retriever
         self.bm25_retriever = bm25_retriever
         self.metadata = metadata
+        self.standing = {i for i, c in enumerate(metadata) if self.source_kind(c) == "standing"}
         years = [c.get("year") for c in metadata if isinstance(c.get("year"), int)]
         self.max_year = max(years) if years else date.today().year
         self.min_year = min(years) if years else self.max_year - 20
@@ -95,9 +118,32 @@ class HybridRetriever:
         span = max(self.max_year - self.min_year, 1)
         return max(0.0, min(1.0, (year - self.min_year) / span))
 
+    @staticmethod
+    def source_kind(chunk: Dict[str, Any]) -> str:
+        """'meeting' (BoG/Senate record), 'standing' (current rule/fee/calendar document) or 'other'."""
+        if chunk.get("category") in _MEETING_CATEGORIES:
+            return "meeting"
+        if _STANDING_TITLE_RE.search(str(chunk.get("title") or "")) or chunk.get("category") in _STANDING_CATEGORIES:
+            return "standing"
+        return "other"
+
+    def authority(self, chunk: Dict[str, Any], intent: QueryIntent, standing: float, meeting: float) -> float:
+        """Authority prior; zero when the user asks about BoG/Senate proceedings."""
+        if intent.about_meetings:
+            return 0.0
+        kind = self.source_kind(chunk)
+        return standing if kind == "standing" else meeting if kind == "meeting" else 0.0
+
+    def edition_recency(self, chunk: Dict[str, Any]) -> float:
+        """1 for this year's edition, falling to 0 three years back (fees, calendars are yearly)."""
+        year = chunk.get("year")
+        if not isinstance(year, int):
+            return 0.0
+        return max(0.0, 1.0 - (self.max_year - year) / _EDITION_WINDOW_YEARS)
+
     def prior(self, chunk: Dict[str, Any], intent: QueryIntent, category: Optional[str] = None) -> float:
         """Metadata prior in RRF units."""
-        bonus = 0.0
+        bonus = self.authority(chunk, intent, _STANDING_RRF, _MEETING_RRF)
         year = chunk.get("year")
         if isinstance(year, int) and year in intent.years:
             bonus += _YEAR_PRIOR
@@ -112,7 +158,9 @@ class HybridRetriever:
 
     def rerank_prior(self, chunk: Dict[str, Any], intent: QueryIntent, category: Optional[str] = None) -> float:
         """Same priors expressed in reranker-probability units (applied after cross-encoding)."""
-        bonus = 0.0
+        bonus = self.authority(chunk, intent, _STANDING_RERANK, _MEETING_RERANK)
+        if chunk.get("category") in _STANDING_CATEGORIES and not intent.years:
+            bonus += _EDITION_RECENCY_RERANK * self.edition_recency(chunk)
         year = chunk.get("year")
         if isinstance(year, int) and year in intent.years:
             bonus += 0.05
@@ -136,19 +184,38 @@ class HybridRetriever:
         intent = intent or analyze_query(question)
         budget = top_k or self.get_top_k(question)
         fetch_k = max(budget * 2, 60)
+        tiered = _STANDING_SLOTS > 0 and bool(self.standing) and not intent.about_meetings
+        depth = max(fetch_k, _STANDING_DEPTH) if tiered else fetch_k
 
-        dense = self.faiss_retriever.search(question, fetch_k)
-        sparse = self.bm25_retriever.search(self.expand_query(question, category), fetch_k)
+        dense_all = self.faiss_retriever.search(question, depth)
+        sparse_all = self.bm25_retriever.search(self.expand_query(question, category), depth)
+        dense, sparse = dense_all[:fetch_k], sparse_all[:fetch_k]
 
-        fusion: Dict[int, float] = defaultdict(float)
-        for rank, idx in enumerate(dense):
-            fusion[idx] += _DENSE_WEIGHT / (_RRF_K + rank)
-        for rank, idx in enumerate(sparse):
-            fusion[idx] += _SPARSE_WEIGHT / (_RRF_K + rank)
-
+        fusion = self._fuse(dense, sparse)
         for idx in list(fusion):
             if 0 <= idx < len(self.metadata):
                 fusion[idx] += self.prior(self.metadata[idx], intent, category)
 
         ranked = sorted(fusion.items(), key=lambda item: item[1], reverse=True)
-        return [idx for idx, _ in ranked[:budget]]
+        result = [idx for idx, _ in ranked[:budget]]
+        if not tiered:
+            return result
+
+        # Standing-document tier: the best Handbook/Regulations/fee/calendar chunks compete only
+        # with each other, so hundreds of similar meeting-record passages cannot crowd them out of
+        # the candidate list. They take reserved slots; the cross-encoder then decides.
+        standing = self._fuse([i for i in dense_all if i in self.standing],
+                              [i for i in sparse_all if i in self.standing])
+        chosen = set(result)
+        extras = [idx for idx, _ in sorted(standing.items(), key=lambda item: item[1], reverse=True)
+                  if idx not in chosen][:_STANDING_SLOTS]
+        return result[: budget - len(extras)] + extras if extras else result
+
+    @staticmethod
+    def _fuse(dense: List[int], sparse: List[int]) -> Dict[int, float]:
+        fusion: Dict[int, float] = defaultdict(float)
+        for rank, idx in enumerate(dense):
+            fusion[idx] += _DENSE_WEIGHT / (_RRF_K + rank)
+        for rank, idx in enumerate(sparse):
+            fusion[idx] += _SPARSE_WEIGHT / (_RRF_K + rank)
+        return fusion

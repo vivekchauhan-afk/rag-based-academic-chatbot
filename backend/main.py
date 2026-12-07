@@ -143,6 +143,9 @@ def prometheus_metrics() -> Response:
     """Prometheus-format metrics. Point Grafana Cloud (free tier) or Prometheus at this endpoint."""
     if not settings.metrics_enabled:
         raise HTTPException(status_code=404, detail="Not found.")
+    cache = getattr(container.pipeline, "answer_cache", None)
+    if cache is not None:
+        metrics.set_answer_cache(cache.hits, cache.misses, len(cache))
     body, content_type = metrics.render_metrics()
     return Response(content=body, media_type=content_type)
 

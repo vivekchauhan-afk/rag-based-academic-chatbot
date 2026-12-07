@@ -16,6 +16,7 @@ Polite, incremental crawler for the official NIT Kurukshetra website.
 import argparse
 import hashlib
 import json
+import re
 import os
 import time
 from collections import deque
@@ -89,10 +90,22 @@ class CrawlerConfig:
     PDF_EXTENSIONS = (".pdf",)
     EXCEL_EXTENSIONS = (".xls", ".xlsx")
 
-    def __init__(self, max_pages: int = 500, verify_ssl: bool = True, delay: float = 0.5):
+    # Files that hold student-level records (results, roll sheets, merit lists, mark sheets) are never
+    # downloaded: the index must not contain names with roll numbers and grades, and the ingestion-time
+    # privacy scrubber is a heuristic second line of defence, not the first.
+    PRIVATE_FILE_RE = re.compile(
+        r"(?i)result|roll[-_ ]?(?:sheet|list|no)|merit[-_ ]?list|marks?[-_ ]?(?:sheet|list|statement)|"
+        r"grade[-_ ]?(?:sheet|card)|award[-_ ]?list|attendance[-_ ]?(?:sheet|list)|provisional[-_ ]?roll|"
+        r"defaulter|detained[-_ ]?list|fee[-_ ]?(?:due|pending)[-_ ]?list"
+    )
+    DOWNLOAD_FILES: bool = True
+    CHECKPOINT_EVERY: int = 50
+
+    def __init__(self, max_pages: int = 500, verify_ssl: bool = True, delay: float = 0.5, download_files: bool = True):
         self.MAX_PAGES = max_pages
         self.VERIFY_SSL = verify_ssl
         self.REQUEST_DELAY = delay
+        self.DOWNLOAD_FILES = download_files
         for folder in (self.PDF_FOLDER, self.HTML_FOLDER, self.HTML_RAW_FOLDER, self.EXCEL_FOLDER, self.PROCESSED_DIR):
             folder.mkdir(parents=True, exist_ok=True)
 
@@ -251,6 +264,8 @@ class WebCrawler:
         """
         if file_url in self.downloaded_urls or not self.allowed(file_url):
             return
+        if not self.config.DOWNLOAD_FILES or self.config.PRIVATE_FILE_RE.search(file_url.rsplit("/", 1)[-1]):
+            return
         self.downloaded_urls.add(file_url)
         previous = self.previous_files.get(file_url, {})
         filename = self._unique_filename(file_url, file_type)
@@ -385,6 +400,9 @@ class WebCrawler:
             self.visited.add(current_url)
             print(f"[{len(self.visited)}/{budget}] Crawling: {current_url}")
             self.crawl_page(current_url)
+            if len(self.visited) % self.config.CHECKPOINT_EVERY == 0:
+                # A killed or crashed crawl keeps what it fetched (save_metadata is idempotent).
+                self.save_metadata()
         print(
             f"Crawling completed. Visited {len(self.visited)} pages | files downloaded {self.stats['downloaded']}, "
             f"unchanged {self.stats['unchanged']}, failed {self.stats['failed']}."
@@ -449,9 +467,12 @@ def main() -> None:
     parser.add_argument("--max-pages", type=int, default=500, help="Maximum HTML pages to crawl.")
     parser.add_argument("--delay", type=float, default=0.5, help="Seconds to wait between requests.")
     parser.add_argument("--insecure", action="store_true", help="Disable TLS verification if the campus cert chain fails locally.")
+    parser.add_argument("--html-only", action="store_true",
+                        help="Fetch pages only; keep the known file list but download no PDFs/spreadsheets.")
     args = parser.parse_args()
 
-    crawler = WebCrawler(CrawlerConfig(max_pages=args.max_pages, verify_ssl=not args.insecure, delay=args.delay))
+    crawler = WebCrawler(CrawlerConfig(max_pages=args.max_pages, verify_ssl=not args.insecure, delay=args.delay,
+                                       download_files=not args.html_only))
     try:
         crawler.crawl()
     except KeyboardInterrupt:

@@ -73,7 +73,9 @@ class GroqLLM:
     # ------------------------------------------------------------------ internals
 
     def _kwargs(self, model: str, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
-        is_reasoning = "gpt-oss" in model.lower()
+        name = model.lower()
+        is_qwen3 = "qwen3" in name
+        is_reasoning = "gpt-oss" in name or is_qwen3
         kwargs: Dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -85,19 +87,24 @@ class GroqLLM:
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
-        if is_reasoning:
+        if is_qwen3:
+            # Qwen3 thinks inside <think> tags; "hidden" keeps that out of the streamed answer.
+            kwargs["reasoning_format"] = "hidden"
+        elif is_reasoning:
             kwargs["reasoning_effort"] = getattr(self, "reasoning_effort", "low")
         return kwargs
 
     def _create(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None, stream: bool = False):
         patient = getattr(self, "_patient_client", None) or self.client
         try:
+            self.last_model = self.model
             return self.client.chat.completions.create(stream=stream, **self._kwargs(self.model, messages, tools))
         except _TRANSIENT_ERRORS as err:
             if not self.fallback_model or self.fallback_model == self.model:
                 # No fallback configured: wait and retry the primary model instead of failing.
                 return patient.chat.completions.create(stream=stream, **self._kwargs(self.model, messages, tools))
             logger.warning("Primary model unavailable (%s); using fallback model.", type(err).__name__)
+            self.last_model = self.fallback_model  # read by evaluations to attribute answers to a model
             return patient.chat.completions.create(stream=stream, **self._kwargs(self.fallback_model, messages, tools))
 
     # -------------------------------------------------------------------- public

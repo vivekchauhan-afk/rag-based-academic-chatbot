@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from config import settings
 from guardrails.links import normalize_url, urls_in
 from pipeline.context_builder import ContextBuilder, passage_label
-from retrieval.query_analysis import analyze_query
+from retrieval.query_analysis import analyze_query, normalize_degrees, strip_institute_name
 from schemas.chat import DownloadItem, NavigationResult, SourceItem, ToolExecutionTrace
 from schemas.tools import (
     AttendanceCheckInput,
@@ -25,6 +25,9 @@ from schemas.tools import (
     SearchWebInput,
 )
 
+
+# Budget for one expanded table passage (~900 tokens).
+_TABLE_EXPANSION_CHARS = 3600
 
 # Question words and filler (English and romanized Hindi) that never identify a document or page.
 _FILLER_WORDS = {
@@ -183,6 +186,55 @@ class EducationalToolkit:
         self.context_sanitizer = context_sanitizer
         self.web_search = web_search
         self._model_lock = threading.Lock()  # GPU models are shared across request threads
+        self._page_tables: Optional[Dict[Tuple[str, Any], List[int]]] = None
+
+    # ------------------------------------------------------------------
+    # Small-to-big: whole tables for the LLM
+    # ------------------------------------------------------------------
+
+    def _table_pieces(self) -> Dict[Tuple[str, Any], List[int]]:
+        """(source, page) -> indices of that page's table chunks, in document order (built lazily)."""
+        if self._page_tables is None:
+            index: Dict[Tuple[str, Any], List[int]] = {}
+            for idx, chunk in enumerate(self.metadata):
+                if chunk.get("is_table"):
+                    index.setdefault((chunk.get("source", ""), chunk.get("page", "")), []).append(idx)
+            self._page_tables = index
+        return self._page_tables
+
+    def expand_table(self, passage: Dict[str, Any], max_chars: int = _TABLE_EXPANSION_CHARS) -> Dict[str, Any]:
+        """
+        Replace a table piece with the whole table on its page (up to `max_chars`).
+
+        Tables are split into small pieces for retrieval, so the matching piece often lacks the
+        row asked about or the caption that says which table it is (fee structures have one
+        near-identical table per income group). Pieces nearest to the matched one are added
+        first; repeated caption/header lines are kept once.
+        """
+        if not passage.get("is_table"):
+            return passage
+        pieces = self._table_pieces().get((passage.get("source", ""), passage.get("page", "")), [])
+        ids = [self.metadata[i].get("id") for i in pieces]
+        if len(pieces) < 2 or passage.get("id") not in ids:
+            return passage
+        centre = ids.index(passage.get("id"))
+        order = sorted(range(len(pieces)), key=lambda k: (abs(k - centre), k))
+        chosen, size = [], 0
+        for k in order:
+            length = len(self.metadata[pieces[k]].get("text", ""))
+            if chosen and size + length > max_chars:
+                continue
+            chosen.append(k)
+            size += length
+        seen: Set[str] = set()
+        lines: List[str] = []
+        for k in sorted(chosen):
+            for line in self.metadata[pieces[k]].get("text", "").splitlines():
+                key = " ".join(line.split())
+                if key and key not in seen:
+                    seen.add(key)
+                    lines.append(line)
+        return {**passage, "text": "\n".join(lines), "expanded_pieces": len(chosen)}
 
     # ------------------------------------------------------------------
     # Tool Schemas exposed to the LLM
@@ -234,6 +286,7 @@ class EducationalToolkit:
         """Hybrid retrieval + cross-encoder rerank + diversity selection. Returns (passages, best relevance)."""
         if self.hybrid_retriever is None or self.reranker is None:
             return [], 0.0
+        query = strip_institute_name(query)
         intent = analyze_query(query)
         cat = None if category in (None, "all") else category
         with self._model_lock:
@@ -251,7 +304,14 @@ class EducationalToolkit:
         best = max(float(d.get("relevance", 0.0)) for d in reranked)
         selected = self.context_builder.select(reranked, max_chunks=top_k)
         passages = []
+        expanded_pages: Set[Tuple[str, Any]] = set()
         for p in selected:
+            if p.get("is_table"):
+                page_key = (p.get("source", ""), p.get("page", ""))
+                if page_key in expanded_pages:
+                    continue  # already included in full with an earlier piece of the same table
+                expanded_pages.add(page_key)
+                p = self.expand_table(p)
             p = dict(p)
             p["origin"] = "document"
             if self.context_sanitizer:
@@ -341,7 +401,7 @@ class EducationalToolkit:
         intent = analyze_query(parsed.query)
         tokens = [
             _stem(tok)
-            for tok in re.findall(r"[a-z0-9]+", parsed.query.lower())
+            for tok in re.findall(r"[a-z0-9]+", normalize_degrees(parsed.query).lower())
             if tok not in _DOWNLOAD_STOP_WORDS and len(tok) >= 2
         ]
 
@@ -379,7 +439,7 @@ class EducationalToolkit:
             filename, title, url = doc.get("filename", ""), doc.get("title", ""), doc.get("url", "")
             if not filename or not url:
                 continue
-            camel_split = re.sub(r"([a-z])([A-Z])", r"\1 \2", f"{filename} {title}")
+            camel_split = re.sub(r"([a-z])([A-Z])", r"\1 \2", normalize_degrees(f"{filename} {title}"))
             haystack = camel_split.lower().replace("_", " ").replace("-", " ")
             haystack_tokens = _word_set(haystack)
 

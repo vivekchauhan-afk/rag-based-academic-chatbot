@@ -5,13 +5,25 @@ from typing import Any, Callable, Dict, List, Optional
 import torch
 from sentence_transformers import CrossEncoder
 
-from config import resolve_device, settings
+from config import load_hf_model, resolve_device, settings
 
 
 def _indexed_text(doc: Dict[str, Any]) -> str:
     header = doc.get("header") or ""
     text = doc.get("text") or ""
     return f"{header}\n{text}" if header else text
+
+
+# Positive metadata priors (authority, year, recency) only reorder passages the cross-encoder already
+# finds relevant. Below this relevance they shrink proportionally, so a boost cannot lift an
+# unrelated Handbook or fee page above the one passage that actually matches. Penalties stay whole.
+PRIOR_RELEVANCE_FLOOR = 0.2
+
+
+def scaled_prior(prior: float, relevance: float) -> float:
+    if prior <= 0 or relevance >= PRIOR_RELEVANCE_FLOOR:
+        return prior
+    return prior * max(relevance, 0.0) / PRIOR_RELEVANCE_FLOOR
 
 
 class DocumentReranker:
@@ -33,7 +45,8 @@ class DocumentReranker:
         self.model_name = model_name
         self.device = device or resolve_device()
         self.max_candidates = max_candidates
-        self.model = CrossEncoder(
+        self.model = load_hf_model(
+            CrossEncoder,
             model_name,
             device=self.device,
             max_length=max_length,
@@ -71,7 +84,7 @@ class DocumentReranker:
             doc_copy = dict(document)
             relevance = float(score)
             doc_copy["relevance"] = relevance
-            doc_copy["score"] = relevance + (prior_fn(document) if prior_fn else 0.0)
+            doc_copy["score"] = relevance + scaled_prior(prior_fn(document) if prior_fn else 0.0, relevance)
             reranked.append(doc_copy)
 
         reranked.sort(key=lambda doc: doc["score"], reverse=True)
