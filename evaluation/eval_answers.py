@@ -36,6 +36,7 @@ Return ONLY JSON: {{"score": 1 | 0.5 | 0, "reason": "<one short sentence>"}}"""
 
 
 def _judge(client, question: str, gold: str, answer: str, model: str = settings.groq_fast_model) -> Dict[str, Any]:
+    last: Exception = RuntimeError("judge not called")
     for attempt in range(4):
         try:
             resp = client.chat.completions.create(
@@ -108,6 +109,8 @@ def main() -> None:
             rows.append(done[item["question"]])
             continue
         infra_error = ""
+        start = time.perf_counter()
+        answer, blocked, n_sources, shown_urls = "", False, 0, []
         for attempt in range(4):
             start = time.perf_counter()
             llm.last_model = ""
@@ -131,7 +134,7 @@ def main() -> None:
                 "blocked": blocked,
                 "abstained": bool(re.search(r"(?i)could not find", answer)),
                 "cited": bool(re.search(r"\[\d+\]", answer)),
-                "n_sources": n_sources,
+                "n_sources": n_sources, # type: ignore
                 # The official document the gold answer was checked against is among the cited sources.
                 "cited_gold_source": (
                     any(same_document(u, item.get("url", "")) for u in shown_urls) if item.get("url") else None

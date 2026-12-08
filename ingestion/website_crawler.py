@@ -27,6 +27,7 @@ from urllib import robotparser
 from urllib.parse import unquote, urljoin, urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 import urllib3
 from bs4 import BeautifulSoup
 
@@ -152,7 +153,7 @@ class WebCrawler:
         session = requests.Session()
         session.verify = self.config.VERIFY_SSL
         session.headers.update({"User-Agent": USER_AGENT})
-        adapter = requests.adapters.HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=3)
+        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=3)
         session.mount("http://", adapter)
         session.mount("https://", adapter)
         return session
@@ -321,7 +322,7 @@ class WebCrawler:
                 filename=filename,
                 url=file_url,
                 type=file_type,  # type: ignore[arg-type]
-                title=self.anchor_titles.get(file_url, previous.get("title", "")),
+                title=self.anchor_titles.get(file_url) or previous.get("title") or "",
                 last_modified=last_modified,
                 etag=etag,
                 parent_url=parent_url,
