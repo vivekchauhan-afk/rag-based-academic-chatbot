@@ -397,7 +397,7 @@ def extract_pdf_file(pdf_path: str) -> Dict[str, Any]:
     error = ""
     try:
         with pymupdf.open(path) as doc:
-            for idx, page in enumerate(doc, start=1):
+            for idx, page in enumerate(doc.pages(), start=1):
                 try:
                     info = _extract_page(page)
                 except Exception as exc:  # keep going on a single broken page

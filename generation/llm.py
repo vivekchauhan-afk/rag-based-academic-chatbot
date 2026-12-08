@@ -2,10 +2,11 @@
 
 import json
 import logging
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
 
 import groq
-from groq import Groq
+from groq import Groq, Stream
+from groq.types.chat import ChatCompletion, ChatCompletionChunk
 
 from config import settings
 from schemas.chat import ToolExecutionTrace
@@ -113,7 +114,7 @@ class GroqLLM:
         return self.generate_messages([{"role": "user", "content": prompt}])
 
     def generate_messages(self, messages: List[Dict[str, Any]]) -> str:
-        response = self._create(messages)
+        response = cast(ChatCompletion, self._create(messages))
         return (response.choices[0].message.content or "").strip()
 
     def stream_with_tools(
@@ -134,11 +135,11 @@ class GroqLLM:
             text_parts: List[str] = []
             calls: Dict[int, Dict[str, str]] = {}
             try:
-                for chunk in self._create(working, tools=tools, stream=True):
+                for chunk in cast(Stream[ChatCompletionChunk], self._create(working, tools=tools, stream=True)):
                     if not chunk.choices:
                         continue
                     delta = chunk.choices[0].delta
-                    if getattr(delta, "content", None):
+                    if delta.content:
                         text_parts.append(delta.content)
                         yield {"type": "token", "text": delta.content}
                     for tc in getattr(delta, "tool_calls", None) or []:
@@ -193,10 +194,11 @@ class GroqLLM:
         # Final round: no tools. Reasoning models still try to call a tool when the transcript contains
         # tool turns and the API then rejects the stream, so the tool turns are flattened to plain text.
         text_parts = []
-        for chunk in self._create(_flatten_tool_turns(working), tools=None, stream=True):
-            if chunk.choices and getattr(chunk.choices[0].delta, "content", None):
-                text_parts.append(chunk.choices[0].delta.content)
-                yield {"type": "token", "text": chunk.choices[0].delta.content}
+        for chunk in cast(Stream[ChatCompletionChunk], self._create(_flatten_tool_turns(working), tools=None, stream=True)):
+            content = chunk.choices[0].delta.content if chunk.choices else None
+            if content:
+                text_parts.append(content)
+                yield {"type": "token", "text": content}
         yield {"type": "done", "text": "".join(text_parts).strip()}
 
     def generate_with_tools(

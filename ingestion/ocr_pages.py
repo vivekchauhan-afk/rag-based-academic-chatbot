@@ -80,14 +80,15 @@ def _worker(
                 progress.value += 1
                 continue
             try:
-                image = pdf[page_no - 1].render(scale=dpi / 72).to_numpy()
+                # pypdfium2 takes a fractional scale; its type hint says int.
+                image = pdf[page_no - 1].render(scale=dpi / 72).to_numpy()  # pyright: ignore[reportArgumentType]
                 opts = {"paragraph": True, "detail": 0, "batch_size": 32, "canvas_size": canvas}
-                text = "\n".join(reader.readtext(image, **opts))
+                text = "\n".join(str(t) for t in reader.readtext(image, **opts))
                 lang = "en"
                 if real_word_ratio(text, vocabulary) < 0.4:
                     if reader_hi is None:
                         reader_hi = easyocr.Reader(["en", "hi"], gpu=gpu, verbose=False)
-                    text_hi = "\n".join(reader_hi.readtext(image, **opts))
+                    text_hi = "\n".join(str(t) for t in reader_hi.readtext(image, **opts))
                     if _devanagari_share(text_hi) >= 0.3:
                         text, lang = text_hi, "en+hi"
                 cache["pages"][str(page_no)] = {"text": text, "lang": lang, "dpi": dpi}
