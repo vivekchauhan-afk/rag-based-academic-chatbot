@@ -31,7 +31,7 @@ jobs:
           build_vector_db.py backend guardrails ingestion pipeline retrieval schemas tools generation
           evaluation tests
 
-      - name: Tests (offline: fakes for the LLM, search and models)
+      - name: "Tests (offline: fakes for the LLM, search and models)"
         env:
           GROQ_API_KEY: ""
           ENABLE_MODEL_GUARDRAILS: "false"
