@@ -52,10 +52,12 @@ def load_model(fold):
     return tokenizer, model
 def generate_answer(question, tokenizer, model):
 
-    prompt = f"""Question:
+    # Same format as prepare_dataset.py (training) and evaluate.py.
+    prompt = f"""### Instruction:
+
 {question}
 
-Answer:
+### Response:
 """
 
     inputs = tokenizer(

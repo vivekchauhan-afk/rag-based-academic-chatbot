@@ -50,8 +50,8 @@ class AppSettings(BaseSettings):
     llm_max_tokens: int = Field(default=700, ge=64, le=4096)
     # Extra completion tokens reserved for hidden reasoning on reasoning models (gpt-oss).
     llm_reasoning_budget: int = Field(default=1024, ge=0, le=8192)
-    # How hard reasoning models think before answering. Measured on this corpus: "medium" was ~10x slower
-    # than "low" without more accurate answers, so "low" is the default.
+    # How hard reasoning models think before answering. Measured on this corpus: "medium" used ~1.8x the
+    # completion tokens of "low" without a better judge score, so "low" is the default.
     llm_reasoning_effort: Literal["low", "medium", "high"] = Field(default="low")
     llm_timeout_seconds: int = Field(default=45, ge=5, le=180)
 
@@ -216,6 +216,8 @@ INDEX_INFO_PATH = VECTOR_DB_DIR / "index_info.json"
 # "What's new" feed: documents and pages added on the website, written by ingestion/refresh.py.
 UPDATES_PATH = PROCESSED_DIR / "updates.json"
 REFRESH_LOCK_PATH = PROCESSED_DIR / "refresh.lock"
+# Changes the crawler found that are not in the index yet (a later stage failed); retried next time.
+PENDING_CHANGES_PATH = PROCESSED_DIR / "pending_changes.json"
 # Conversations, messages, feedback and problem reports (SQLite; see backend/store.py).
 APP_DB_PATH = BASE_DIR / "storage" / "app.db"
 

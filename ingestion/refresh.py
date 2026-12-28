@@ -8,6 +8,10 @@ One refresh:
      pages -> chunk -> incremental index build (only new/changed chunks are embedded).
   4. Publish new documents to the "What's new" feed (processed/updates.json).
 
+The crawler records new file hashes before the index is built, so a failure in step 3 would make the
+next crawl report "nothing changed". Detected changes are therefore kept in
+processed/pending_changes.json until a build succeeds.
+
 The running backend notices the new index manifest and hot-swaps it; no restart is needed.
 Questions asking for the "latest" information also search the live website at answer time, which
 covers uploads made between two refreshes.
@@ -25,10 +29,11 @@ import time
 from datetime import datetime, timezone
 from typing import Dict, List
 
-from config import REFRESH_LOCK_PATH, UPDATES_PATH
+from config import PENDING_CHANGES_PATH, REFRESH_LOCK_PATH, UPDATES_PATH
 from ingest import _pending_ocr_pages, _python, _run
 
 CRAWL_CHANGES_FILE = "crawl_changes.json"
+CHANGE_KEYS = ("new_files", "changed_files", "new_pages", "changed_pages")
 STALE_LOCK_SECONDS = 6 * 3600
 MAX_UPDATES = 100
 
@@ -66,7 +71,25 @@ def read_crawl_changes(path) -> Dict[str, List[Dict[str, str]]]:
 
 
 def has_changes(changes: Dict[str, List]) -> bool:
-    return any(changes.get(k) for k in ("new_files", "changed_files", "new_pages", "changed_pages"))
+    return any(changes.get(k) for k in CHANGE_KEYS)
+
+
+def merge_changes(pending: Dict[str, List], found: Dict[str, List]) -> Dict[str, List]:
+    """Changes left over from a failed refresh plus the ones just found, one entry per URL and kind."""
+    merged: Dict[str, List] = {}
+    for key in CHANGE_KEYS:
+        by_url = {}
+        for item in [*pending.get(key, []), *found.get(key, [])]:
+            by_url[item.get("url") if isinstance(item, dict) else item] = item
+        merged[key] = list(by_url.values())
+    return merged
+
+
+def save_pending_changes(changes: Dict[str, List]) -> None:
+    PENDING_CHANGES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PENDING_CHANGES_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(changes, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, PENDING_CHANGES_PATH)
 
 
 def publish_updates(changes: Dict[str, List[Dict[str, str]]], detected_at: str) -> int:
@@ -98,11 +121,16 @@ def refresh_once(crawl: bool = True, max_pages: int = 500, force: bool = False, 
     with RefreshLock():
         if crawl:
             _run("crawl", gpu_py + ["-m", "ingestion.website_crawler", "--max-pages", str(max_pages)])
-        changes = read_crawl_changes(PROCESSED_DIR / CRAWL_CHANGES_FILE) if crawl else {}
+        changes = merge_changes(
+            read_crawl_changes(PENDING_CHANGES_PATH),
+            read_crawl_changes(PROCESSED_DIR / CRAWL_CHANGES_FILE) if crawl else {},
+        )
         if not force and not has_changes(changes):
             print("No new or changed documents on the website; index is up to date.")
             return {"started_at": started, "rebuilt": False, "changes": {k: len(v) for k, v in changes.items()}}
 
+        if has_changes(changes):
+            save_pending_changes(changes)  # cleared below, only after the new index is in place
         _run("extract", ingest_py + ["-W", "ignore", "-m", "ingestion.extract_data"])
         if not skip_ocr and _pending_ocr_pages():
             _run("ocr", gpu_py + ["-W", "ignore", "-m", "ingestion.ocr_pages"])
@@ -110,6 +138,7 @@ def refresh_once(crawl: bool = True, max_pages: int = 500, force: bool = False, 
         _run("chunk", gpu_py + ["-W", "ignore", "-m", "ingestion.chunk_data"])
         _run("index", gpu_py + ["-W", "ignore", "build_vector_db.py"])
         added = publish_updates(changes, _now())
+        PENDING_CHANGES_PATH.unlink(missing_ok=True)
     summary = {"started_at": started, "rebuilt": True, "published_updates": added,
                "changes": {k: len(v) for k, v in changes.items()}}
     print(json.dumps(summary))

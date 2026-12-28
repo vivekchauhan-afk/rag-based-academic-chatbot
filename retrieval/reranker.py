@@ -38,13 +38,11 @@ class DocumentReranker:
         self,
         model_name: str = settings.reranker_model,
         device: Optional[str] = None,
-        max_candidates: int = settings.rerank_candidates,
         max_length: int = settings.reranker_max_length,
         use_fp16: bool = settings.use_fp16,
     ):
         self.model_name = model_name
         self.device = device or resolve_device()
-        self.max_candidates = max_candidates
         self.model = load_hf_model(
             CrossEncoder,
             model_name,
@@ -62,7 +60,11 @@ class DocumentReranker:
         metadata: List[Dict[str, Any]],
         prior_fn: Optional[Callable[[Dict[str, Any]], float]] = None,
     ) -> List[Dict[str, Any]]:
-        """Score and sort candidate chunks by relevance without mutating inputs."""
+        """Score and sort candidate chunks by relevance without mutating inputs.
+
+        Every index is scored. The caller sets the budget (HybridRetriever.get_top_k): a second limit
+        here would cut the end of the list, which is where the reserved standing documents are.
+        """
         candidates: List[Dict[str, Any]] = []
         seen_idx = set()
         for idx in indices:
@@ -70,8 +72,6 @@ class DocumentReranker:
                 continue
             seen_idx.add(idx)
             candidates.append(metadata[idx])
-            if len(candidates) >= self.max_candidates:
-                break
         if not candidates:
             return []
 

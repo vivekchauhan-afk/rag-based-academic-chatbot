@@ -127,8 +127,8 @@ def health_live() -> dict:
 
 @app.get("/health/ready")
 def health_ready() -> Response:
-    """Readiness: pipeline and database are usable. Use to gate traffic."""
-    ready = container.pipeline is not None and container.store is not None
+    """Readiness: the knowledge base and database are usable. Use to gate traffic."""
+    ready = container.store is not None and bool(getattr(container.pipeline, "knowledge_base_ready", False))
     try:
         if ready:
             container.store.list_conversations("__probe__", limit=1)

@@ -193,7 +193,8 @@ class GuardrailManager:
             )
 
         # Model-based prompt injection check for subtle adversarial phrasings.
-        model_injection = self._run_prompt_guard_model(normalized)
+        # It is an external service, so it gets the masked text (contacts removed).
+        model_injection = self._run_prompt_guard_model(redacted_text)
         if model_injection is True:
             return GuardrailDecision(
                 allowed=False,
@@ -260,6 +261,23 @@ class GuardrailManager:
             redacted_text=redacted_text,
             pii_detected=contact_pii,
         )
+
+    def sanitize_history(self, history: Optional[List[ChatTurn]]) -> List[ChatTurn]:
+        """
+        Clean conversation history before it reaches retrieval or the LLM.
+
+        History comes from the client, so it is as untrusted as the question: personal data is masked,
+        and turns carrying injection patterns are dropped. Official contacts in earlier answers are kept.
+        """
+        cleaned: List[ChatTurn] = []
+        for turn in history or []:
+            if detect_prompt_injection(turn.content)[0]:
+                logger.warning("Dropped a %s history turn with injection patterns", turn.role)
+                continue
+            text, _ = redact_pii(turn.content, allow_official_contacts=turn.role == "assistant")
+            if text.strip():
+                cleaned.append(turn.model_copy(update={"content": text}))
+        return cleaned
 
     def sanitize_context(self, context: str) -> GuardrailDecision:
         """Sanitize retrieved document passages against indirect prompt injection."""

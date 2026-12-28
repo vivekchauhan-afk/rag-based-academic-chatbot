@@ -47,7 +47,7 @@ is 85% against 64% for BM25. The failures were in the query and in what competes
 | Problem | Evidence | Change |
 |---|---|---|
 | The institute's name swamped the query | With "…at NIT Kurukshetra", the Handbook grade table was not in the top 5,000 dense hits (similarity 0.47, while 5,000 generic "National Institute of Technology, Kurukshetra" chunks scored ≥0.50). Without the name it ranked first (0.61). | `strip_institute_name()` removes the name from search queries. |
-| Meeting records crowded out current rules | 75% of the index is BoG/Senate agendas and minutes (2006 onward). For "grade points" or "MCA intake" hundreds of old proposals outrank the 2025-26 Handbook. | (a) Authority prior: standing documents (Handbook, Regulations, fee structures, calendars, hostel rules) are preferred and meeting records demoted, except when the question is about meetings. (b) A standing-document tier: 8 candidate slots go to the best standing-document hits from a deeper search. |
+| Meeting records crowded out current rules | 75% of the index at that time (about 71% since the website pages were added) is BoG/Senate agendas and minutes (2006 onward). For "grade points" or "MCA intake" hundreds of old proposals outrank the 2025-26 Handbook. | (a) Authority prior: standing documents (Handbook, Regulations, fee structures, calendars, hostel rules) are preferred and meeting records demoted, except when the question is about meetings. (b) A standing-document tier: 8 candidate slots go to the best standing-document hits from a deeper search. |
 | The "newer edition" prior had no effect | It measured recency across 2000–2026, so 2025 and 2026 differed by 0.002. | Edition recency now covers the last 3 years (2026 = 1, 2025 = 0.67, 2024 = 0.33). |
 | Priors lifted irrelevant pages | On the auto set the authority bonus pushed a fee structure above the right page for "What is the flexure formula used for?". | Positive priors shrink for passages the cross-encoder scores below 0.2 relevance: they reorder relevant passages and never rescue irrelevant ones. |
 
@@ -127,12 +127,16 @@ End-to-end answers (`answers_curated_v5.json`, judge gpt-oss-20b, web search off
 
 | Run | Graded | Judge accuracy | Fully correct |
 |---|---|---|---|
-| First evaluation (before these changes) | 36 | 72% | n/a |
+| First evaluation (before these changes) | 36 | 72.2% | 63.9% |
+| First evaluation, same 21 questions as below | 21 | 69.0% | 61.9% |
 | After all changes | 21 of 36 | **90.5%** | **85.7%** |
 
-Every graded topic scored 100% (fees, hostel, calendar, attendance, admissions, Hinglish, duration,
-absence) except two partial answers: the minimum CGPA for B.Tech and M.Tech degrees was stated
-correctly but the extra condition (D grade or better in every course) was left out.
+The like-for-like comparison is the second and third rows. Of the 21 graded answers, 18 were fully
+correct. The other three:
+- Two partial: the minimum CGPA for the B.Tech and M.Tech degrees was right, but the condition on
+  course grades was left out.
+- One wrong: the marks distribution of a theory course was given as 40/60 instead of 50/50.
+
 15 questions are ungraded: network outages and then the Groq free-tier daily limit
 (200,000 tokens per model per day) stopped them. They are not counted as wrong. To finish them:
 `py -3.12 -m evaluation.eval_answers --label curated_v5 --resume --gold evaluation/gold_curated.json --n 36 --sleep 30 --judge-model openai/gpt-oss-20b`.

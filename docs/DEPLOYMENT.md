@@ -177,19 +177,19 @@ may run one incremental rebuild.
 
 Answers can only be as good as the documents. Today:
 
-- About 86% of the indexed text comes from **Senate and Board of Governors agendas and minutes**. These
-  record proposals and decisions, not the current consolidated rules.
+- About 71% of the indexed text comes from **Senate and Board of Governors agendas and minutes**. These
+  record proposals and decisions, not the current consolidated rules. Retrieval prefers current
+  documents (Handbook, regulations, fee structures, calendars) over them.
   - Example: asked for the minimum attendance, the assistant reports thresholds from different meetings
     (75% in 2011, a 65%/50% scheme in 2017).
   - Answers based only on such records now carry a note telling the student to confirm with the
     current regulations.
-- There is **no consolidated Academic Regulations (UG/PG), Student Handbook, current fee structure or
-  hostel fee schedule** in the index.
-- The **academic calendar PDF** was not reachable by the crawler. The assistant links the "Academic
-  Calendar" pages instead.
+- The Handbook 2025-26, the B.Tech/M.Tech regulations, fee structures, hostel charges and academic
+  calendars are indexed. Some are **scans**, and OCR damages the row labels of their fee tables.
+- Rules that are not published on the website cannot be answered.
 
 To fix this, publish these documents on the official website as text PDFs. Alternatively, copy them
-into `data/pdfs/` and run `py -3.12 ingest.py`. The next refresh indexes them.
+into `data/pdfs/` and run `py -3.12 ingest.py`.
 
 ## 5. Operations
 
@@ -198,7 +198,7 @@ into `data/pdfs/` and run `py -3.12 ingest.py`. The next refresh indexes them.
 | Endpoint | Use |
 |---|---|
 | `/health/live` | Process is up (container restarts) |
-| `/health/ready` | Can answer: the index and database are usable (load balancer) |
+| `/health/ready` | Can answer: the index is loaded and the database is usable; 503 otherwise (load balancer) |
 | `/health` | Public status: counts and the date the knowledge base was last updated |
 
 **Reviewing feedback and problem reports.** Send the `X-Admin-Token` header:

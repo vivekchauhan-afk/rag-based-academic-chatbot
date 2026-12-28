@@ -10,7 +10,7 @@ before signing up for any service, check its current pricing page.
 |---|---|---|---|
 | LLM | **Groq** (`openai/gpt-oss-120b`, fallback `gpt-oss-20b`) | Free tier with no card, fast streaming, OpenAI-compatible tool calling (already wired in). | Published by third parties for `gpt-oss-120b`: 30 req/min, 1 000 req/day, **8 000 tokens/min, 200 000 tokens/day**. Check the official console limits page. |
 | Embeddings + Reranker | **bge-m3** + **bge-reranker-v2-m3**, local (already in the project) | Multilingual (English + Hindi), good quality, runs on CPU. No API bill. | Only disk and RAM. |
-| Vector DB | **FAISS**, local file (already in the project) | 46 000 chunks fit in ~160 MB; no network hop; no managed-service tier to outgrow. | None. |
+| Vector DB | **FAISS**, local file (already in the project) | 49 000 chunks fit in ~200 MB; no network hop; no managed-service tier to outgrow. | None. |
 | API host | A **campus machine** (recommended), or Render / Fly.io | The API keeps two ~1 GB models in memory, so it needs a long-running host with roughly 4 GB RAM. | Render free: 750 instance-hours/month, sleeps when idle, up to ~1 min to wake, and Render says free tiers are not for production. Fly.io's free terms are reported inconsistently (a card may be needed after 7 days): check its pricing page. |
 | App host | **Streamlit Community Cloud** (optional) | Free, built for Streamlit; public apps embed in an `<iframe>` with `?embed=true`. | Sleeps after a period without traffic; memory limit reported as 1–2.7 GB; apps are hosted in the US. The website widget does not need this app. |
 | Widget | Static JS served by the API | A one-line `<script>` tag embeds it in any page on `nitkkr.ac.in`. | — |
@@ -112,7 +112,7 @@ What's already instrumented:
 - Signed per-user identities with HMAC, owner-scoped SQLite, hot index reload, retention purge,
   rate limits by IP and owner, request IDs, JSON logs, security headers, input/context/output
   guardrails (PII, injection, topic, leakage, official-links-only).
-- Offline test suite (191 tests) with fakes for the LLM and models, pyflakes lint and a widget
+- Offline test suite (200+ tests) with fakes for the LLM and models, pyflakes lint and a widget
   syntax check in the GitHub Actions workflow.
 - Backup/export CLI (`python -m backend.maintenance backup|export-reports|erase-owner`).
 - A 36-question curated gold set (each answer checked against the cited official document), a

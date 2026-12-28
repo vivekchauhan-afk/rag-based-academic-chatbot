@@ -280,9 +280,9 @@ class RAGPipeline:
         self.document_urls = snap["document_urls"]
         self.navigation_pages = snap["navigation_pages"]
         self.knowledge_base_ready = snap["ready"]
-        self.index_version = snap["version"]
         self.load_error = snap["error"]
         self.toolkit = snap["toolkit"]  # single assignment: requests already running keep their snapshot
+        self.index_version = snap["version"]  # after the toolkit; see the read order in `ask_stream`
 
     def reload_knowledge_base(self, force: bool = False) -> bool:
         """Swap in a newer on-disk index. Returns True when a new snapshot was installed.
@@ -390,10 +390,15 @@ class RAGPipeline:
           {"type": "final", "response": ChatResponse}
         """
         start = time.perf_counter()
+        # Version first, toolkit second (`_install` writes them in the opposite order): a reload in between
+        # can never file an answer from the old index under the new version in the answer cache.
+        index_version = self.index_version
         toolkit = self.toolkit  # this request's knowledge-base snapshot
         req = ChatRequest(question=question, history=history or [], session_id=session_id)
+        standalone = not req.history
+        chat_history = self.guardrails.sanitize_history(req.history)
 
-        decision = self.guardrails.check_input(req.question, history=req.history)
+        decision = self.guardrails.check_input(req.question, history=chat_history)
         pii_redacted = bool(decision.pii_detected)
         if not decision.allowed:
             yield {"type": "final", "response": self._response(
@@ -409,11 +414,10 @@ class RAGPipeline:
             return
 
         ctx = RequestContext()
-        query = self.retrieval_query(safe_question, req.history)
+        query = self.retrieval_query(safe_question, chat_history)
         routed = route_intent(safe_question)
         # Repeated standalone question against the same index: reuse the earlier answer (no LLM call).
-        cacheable = not req.history and not routed.wants_latest
-        index_version = self.index_version
+        cacheable = standalone and not routed.wants_latest
         if cacheable:
             cached = self.answer_cache.get(safe_question, index_version)
             if cached is not None:
@@ -513,7 +517,7 @@ class RAGPipeline:
 
         context = "\n\n".join(self.context_builder.format_passages([p], start=p["n"]) for p in ctx.passages)
         messages = build_rag_messages(
-            question=safe_question, context=context, history=req.history,
+            question=safe_question, context=context, history=chat_history,
             max_history_turns=settings.max_history_turns, note=" ".join(notes),
         )
 

@@ -333,7 +333,7 @@ class AppStore:
         return {"conversations": convs, "feedback": feedback, "reports": reports}
 
     def purge_older_than(self, days: int) -> Dict[str, int]:
-        """Delete conversations not updated for `days` days, and the open reports older than that."""
+        """Delete conversations not updated for `days` days, and closed reports (resolved or dismissed) older than that."""
         if days <= 0:
             return {"conversations": 0, "reports": 0}
         cutoff = (_now_dt() - timedelta(days=days)).isoformat(timespec="seconds")

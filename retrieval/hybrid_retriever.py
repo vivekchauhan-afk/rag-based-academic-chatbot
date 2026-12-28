@@ -12,6 +12,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any, Dict, List, Optional
 
+from config import settings
 from retrieval.query_analysis import QueryIntent, analyze_query
 
 _QUERY_EXPANSIONS: Dict[str, str] = {
@@ -56,7 +57,7 @@ _YEAR_PRIOR = 0.006
 _CATEGORY_PRIOR = 0.003
 _RECENCY_PRIOR = 0.008
 
-# Source authority. Three quarters of the index is BoG/Senate agenda and minutes: proposals and
+# Source authority. About 70% of the index is BoG/Senate agenda and minutes: proposals and
 # decisions from 2006 onward, many since superseded. For a rule or a fact ("grade points", "MCA
 # intake") the current standing document (Handbook, Regulations, fee structure, calendar) is the
 # answer, so it is preferred and meeting records are mildly demoted — unless the question is about
@@ -76,6 +77,8 @@ _EDITION_RECENCY_RERANK = 0.1
 _EDITION_WINDOW_YEARS = 3
 # Candidate slots reserved for standing documents found by a deeper search restricted to them.
 _STANDING_SLOTS = 8
+# Calendar and festival questions have many near-identical editions, so more candidates are reranked.
+_CALENDAR_EXTRA_CANDIDATES = 10
 _STANDING_DEPTH = 1500
 
 
@@ -107,8 +110,9 @@ class HybridRetriever:
         return any(re.search(rf"\b{re.escape(f)}\b", q_lower) for f in _FESTIVALS)
 
     def get_top_k(self, question: str) -> int:
-        """Candidate budget passed on to the reranker."""
-        return 40 if self.is_festival_query(question) or "calendar" in question.lower() else 30
+        """Candidate budget passed on to the reranker, which scores every candidate it is given."""
+        wide = self.is_festival_query(question) or "calendar" in question.lower()
+        return settings.rerank_candidates + (_CALENDAR_EXTRA_CANDIDATES if wide else 0)
 
     def recency(self, chunk: Dict[str, Any]) -> float:
         """0..1 recency of a chunk's document year within the corpus span (0.3 when unknown)."""
@@ -208,7 +212,7 @@ class HybridRetriever:
                               [i for i in sparse_all if i in self.standing])
         chosen = set(result)
         extras = [idx for idx, _ in sorted(standing.items(), key=lambda item: item[1], reverse=True)
-                  if idx not in chosen][:_STANDING_SLOTS]
+                  if idx not in chosen][:min(_STANDING_SLOTS, budget // 2)]
         return result[: budget - len(extras)] + extras if extras else result
 
     @staticmethod

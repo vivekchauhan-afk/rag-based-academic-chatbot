@@ -302,6 +302,9 @@ def test_oversized_request_is_rejected(client):
 def test_liveness_and_readiness(client, monkeypatch):
     assert client.get("/health/live").json() == {"status": "alive"}
     assert client.get("/health/ready").status_code == 200
+    monkeypatch.setattr(container.pipeline, "knowledge_base_ready", False, raising=False)
+    assert client.get("/health/ready").status_code == 503  # running, but cannot answer from documents
+    monkeypatch.setattr(container.pipeline, "knowledge_base_ready", True, raising=False)
     monkeypatch.setattr(container, "store", None)
     assert client.get("/health/ready").status_code == 503
 

@@ -118,11 +118,48 @@ def test_refresh_lock_prevents_concurrent_runs(tmp_path, monkeypatch):
 
 def test_refresh_skips_rebuild_when_crawl_found_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(refresh, "REFRESH_LOCK_PATH", tmp_path / "refresh.lock")
+    monkeypatch.setattr(refresh, "PENDING_CHANGES_PATH", tmp_path / "pending_changes.json")
     stages = []
     monkeypatch.setattr(refresh, "_run", lambda label, cmd: stages.append(label))
     monkeypatch.setattr(refresh, "read_crawl_changes", lambda path: {"new_files": [], "changed_files": []})
     result = refresh.refresh_once(crawl=True)
     assert stages == ["crawl"] and result["rebuilt"] is False
+
+
+def test_failed_build_is_retried_even_when_the_next_crawl_finds_nothing(tmp_path, monkeypatch):
+    import config
+
+    pending = tmp_path / "pending_changes.json"
+    crawl_changes = tmp_path / refresh.CRAWL_CHANGES_FILE
+    monkeypatch.setattr(config, "PROCESSED_DIR", tmp_path)
+    monkeypatch.setattr(refresh, "REFRESH_LOCK_PATH", tmp_path / "refresh.lock")
+    monkeypatch.setattr(refresh, "PENDING_CHANGES_PATH", pending)
+    monkeypatch.setattr(refresh, "UPDATES_PATH", tmp_path / "updates.json")
+    monkeypatch.setattr(refresh, "_pending_ocr_pages", lambda: 0)
+    stages, fail_on = [], {"stage": "index"}
+
+    def run(label, cmd):
+        stages.append(label)
+        if label == fail_on["stage"]:
+            raise RuntimeError("stage failed")
+
+    monkeypatch.setattr(refresh, "_run", run)
+    new_file = {"url": "https://nitkkr.ac.in/cal-2026.pdf", "title": "Academic Calendar 2026-27"}
+    crawl_changes.write_text(json.dumps({"new_files": [new_file]}), encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        refresh.refresh_once(crawl=True)
+    assert json.loads(pending.read_text(encoding="utf-8"))["new_files"] == [new_file]
+
+    # The crawler already stored the new hash, so the next crawl reports no change at all.
+    crawl_changes.write_text(json.dumps({"new_files": []}), encoding="utf-8")
+    fail_on["stage"] = ""
+    stages.clear()
+    result = refresh.refresh_once(crawl=True)
+    assert result["rebuilt"] is True and result["published_updates"] == 1 and "index" in stages
+    assert not pending.exists()
+
+    stages.clear()
+    assert refresh.refresh_once(crawl=True)["rebuilt"] is False and stages == ["crawl"]
 
 
 # ------------------------------------------------------ crawler: file change detection

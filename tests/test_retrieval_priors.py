@@ -89,3 +89,35 @@ def test_positive_priors_only_reorder_relevant_passages():
     assert scaled_prior(0.06, 0.02) < 0.01          # an unrelated standing document is not lifted
     assert scaled_prior(-0.04, 0.02) == -0.04        # penalties are never softened
     assert scaled_prior(0.06, PRIOR_RELEVANCE_FLOOR) == 0.06
+
+
+class _FakeCrossEncoder:
+    def predict(self, pairs, **_):
+        import numpy as np
+
+        # Only the Handbook passage is relevant.
+        return np.array([0.9 if "HANDBOOK" in text else 0.1 for _, text in pairs])
+
+
+def test_reserved_standing_documents_reach_the_reranker_for_calendar_questions():
+    from retrieval.reranker import DocumentReranker
+
+    meta = [dict(_AGENDA, id=i, header="agenda", text="x") for i in range(100)]
+    meta.append(dict(_HANDBOOK, id=100, header="HANDBOOK 2025-26", text="x"))
+    order = list(range(101))
+    r = HybridRetriever(_FakeSearch(order), _FakeSearch(order), meta)
+    question = "When do holidays start in the academic calendar?"
+    candidates = r.retrieve(question)  # the default budget, as in production
+    assert len(candidates) == r.get_top_k(question) == 40 and candidates[-1] == 100
+
+    reranker = DocumentReranker.__new__(DocumentReranker)  # no model download
+    reranker.model = _FakeCrossEncoder()
+    ranked = reranker.rerank(question, candidates, meta)
+    assert len(ranked) == 40 and ranked[0]["id"] == 100
+
+
+def test_small_candidate_budgets_are_respected():
+    meta = [dict(_AGENDA, id=i) for i in range(50)] + [dict(_HANDBOOK, id=50 + i) for i in range(20)]
+    order = list(range(70))
+    r = HybridRetriever(_FakeSearch(order), _FakeSearch(order), meta)
+    assert len(r.retrieve("What are the grade points?", top_k=5)) == 5

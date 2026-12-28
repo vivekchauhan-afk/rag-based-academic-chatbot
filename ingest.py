@@ -77,7 +77,7 @@ def main() -> None:
 
     _run("chunk", gpu_py + ["-W", "ignore", "-m", "ingestion.chunk_data"])
     _run("index", gpu_py + ["-W", "ignore", "build_vector_db.py"])
-    print("\nIngestion complete. Restart the backend to load the new index.")
+    print("\nIngestion complete. A running backend loads the new index automatically.")
 
 
 if __name__ == "__main__":
